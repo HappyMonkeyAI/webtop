@@ -2,12 +2,14 @@
 /dist/
 /webtop.exe
 /webtop
+*.exe~
 
 # local config and secrets
 /webtop.json
 /webtop.local.json
 *.local.json
 .env
+.env.*
 
 # logs
 *.log

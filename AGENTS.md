@@ -16,7 +16,7 @@ When branch mode is selected, work from an isolated `.worktrees/<task-id>` direc
 
 Profiles live in the parent teamwork repo:
 
-`C:/Users/steph/happymonkey/ai-agent-teamwork-prompt/profiles/`
+`~/happymonkey/ai-agent-teamwork-prompt/profiles/`
 
 | If you are… | Set `AGENT_ID` | Profile id |
 | --- | --- | --- |

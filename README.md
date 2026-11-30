@@ -108,4 +108,6 @@ The panel exposes host information. Default posture is LAN-only with a shared to
 
 ## License
 
-TBD by the owner. Note that DeskStats is GPLv3: only ideas are borrowed, no code is copied.
+[MIT](LICENSE) © 2026 HappyMonkeyAI and Stephen Phillips.
+
+The ZeroG Terminal palettes are adapted with permission from [HappyMonkeyAI/ZeroGTerm](https://github.com/HappyMonkeyAI/ZeroGTerm) (MIT). DeskStats is GPLv3: only ideas are borrowed, no code is copied.
