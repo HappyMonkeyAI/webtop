@@ -20,12 +20,23 @@ try {
     if ($LASTEXITCODE -eq 0 -and $described) { $version = $described.Trim() }
 } catch { }
 
-$out = Join-Path $root 'webtop.exe'
 Push-Location $root
 try {
+    $out = Join-Path $root 'webtop.exe'
     & $go build -trimpath -ldflags "-s -w -X main.version=$version" -o $out ./cmd/webtop
-    if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'go build failed (webtop)' }
+    Write-Host "built $out ($version)"
+
+    if ($env:OS -eq 'Windows_NT') {
+        # -H=windowsgui keeps a console window from flashing when the tray app is
+        # double-clicked; it logs to %LOCALAPPDATA%\webtop\webtop-tray.log instead.
+        $trayOut = Join-Path $root 'webtop-tray.exe'
+        & $go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$version" -o $trayOut ./cmd/webtop-tray
+        if ($LASTEXITCODE -ne 0) { throw 'go build failed (webtop-tray)' }
+        Write-Host "built $trayOut ($version)"
+    } else {
+        Write-Host 'skipped webtop-tray (Windows-only)'
+    }
 } finally {
     Pop-Location
 }
-Write-Host "built $out ($version)"

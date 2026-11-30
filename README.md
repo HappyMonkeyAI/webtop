@@ -2,7 +2,7 @@
 
 A self-hosted web panel that streams live system telemetry from one machine (the host) to any browser on your LAN (the notebook). Built as a single Go binary with an embedded UI: no runtime, no database, no frontend build step.
 
-**Status:** MVP implemented (slices 0–5 complete, packaging done). Verified on Windows 11 / RTX 5090 laptop through the HTTP API and SSE, with the dashboard rendered and populated in headless Chrome; a 10-minute notebook soak is still pending.
+**Status:** MVP implemented (slices 0–5 complete, packaging done). Verified on Windows 11 / RTX 5090 laptop through the HTTP API and SSE, with the dashboard rendered and populated in headless Chrome; a 10-minute notebook soak is still pending. An optional Windows tray launcher (`webtop-tray.exe`) was added afterwards.
 
 ## Why this shape
 
@@ -39,6 +39,20 @@ powershell -ExecutionPolicy Bypass -File scripts/install-task.ps1
 ```
 
 Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access beyond the LAN, prefer Tailscale/WireGuard over an exposed port; alternatively put nginx + Let's Encrypt in front.
+
+### Optional: tray launcher (Windows)
+
+`scripts/build.ps1` also builds `webtop-tray.exe`, a notification-area launcher for a desktop host that runs the same panel in-process. The headless `webtop.exe` is still the primary entry point — the tray is a convenience, not a requirement ([ADR 0005](docs/adr/0005-tray-launcher.md)).
+
+```powershell
+.\webtop-tray.exe -config webtop.json
+```
+
+- Left-click the icon to open the dashboard; right-click for **Open dashboard**, **Copy dashboard URL**, **Copy LAN URL**, **Restart**, **Start with Windows** and **Quit**.
+- **Start with Windows** writes a per-user `HKCU\…\Run` value with the absolute config path; untick it to remove. `scripts/install-task.ps1` remains the option that adds restart-on-failure supervision.
+- Only one copy runs. Launching it again does not start a second server — it opens the dashboard of the running instance.
+- It is built with `-H=windowsgui`, so there is no console: startup failures appear as a balloon and in `%LOCALAPPDATA%\webtop\webtop-tray.log`. `-log ""` disables the file; telemetry is never written to disk.
+- Do not run it alongside `webtop.exe` on the same port — the second process reports `address already in use` in the tray menu instead of serving.
 
 ## Panels
 

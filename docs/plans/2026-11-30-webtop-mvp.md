@@ -147,6 +147,14 @@ Sample shape (one `tick` payload, groups omitted when disabled):
 - Theme and hidden set persist in `localStorage`; nothing new is stored server-side.
 - Verified in headless Chrome: all five palettes rendered with live data, hide → chooser → restore round-trip worked, zero console errors.
 
+### Slice 8 — Optional Windows tray launcher — done 2026-11-30
+
+- Extracted the run path into `internal/app` (`Start` / `Instance` / `Run`) so `cmd/webtop` (headless, unchanged behaviour) and the new `cmd/webtop-tray` share one implementation. The socket is now bound synchronously, so a port clash is reported instead of appearing only as a background log line.
+- `cmd/webtop-tray`: pure-syscall notification-area icon via `golang.org/x/sys/windows` — no cgo and no new module, because the usual tray libraries need a C toolchain this host does not have. Menu: open dashboard, copy dashboard/LAN URL, restart, start with Windows (`HKCU` Run key), quit. Single instance via a `Local\` mutex; `TaskbarCreated` re-adds the icon after an Explorer restart.
+- `scripts/build.ps1` builds both binaries (tray with `-H=windowsgui`); the 16/32/48 px icon is generated and embedded with `go:embed`.
+- Acceptance: V0 green (`go vet ./...`, `go test ./...`, both binaries build). The tray started, bound 8787, `/healthz` returned 200, a second launch exited without creating a second listener, and the headless binary still served on a scratch port. Menu clicks, the autostart toggle, and a notebook session were not exercised here — owner to confirm.
+- Decision recorded in [ADR 0005](../adr/0005-tray-launcher.md); the CONTEXT.md non-goal was narrowed accordingly.
+
 ## Verification ladder
 
 V0 `go vet` + `go test` + `go build` → V1 curl routes → V2 host browser smoke → V3 notebook over LAN with resource measurement → V4 edge cases (no GPU, LHM down, host sleep, zero viewers).

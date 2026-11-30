@@ -1,6 +1,7 @@
 # build output
 /dist/
 /webtop.exe
+/webtop-tray.exe
 /webtop
 *.exe~
 

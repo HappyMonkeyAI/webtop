@@ -6,3 +6,4 @@ One short ADR per durable decision. New decisions get the next number; supersede
 - [0002 — SSE instead of WebSocket](0002-sse-over-websocket.md)
 - [0003 — Optional LibreHardwareMonitor sensors](0003-optional-sensor-helper.md)
 - [0004 — LAN bind with shared token](0004-lan-token-auth.md)
+- [0005 — Optional Windows tray launcher](0005-tray-launcher.md)

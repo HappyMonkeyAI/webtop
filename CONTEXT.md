@@ -17,12 +17,14 @@ webtop is a read-only remote telemetry panel: a small agent runs on the monitore
 Non-goals:
 
 - No accounts, database, alerting service, or cloud dependency.
-- No Electron/WPF desktop widgets and no system-tray UI.
+- No Electron/WPF desktop widgets, and no tray UI inside the core binary. A tray
+  exists only as the optional Windows launcher `cmd/webtop-tray` (ADR 0005).
 - No mutation of host state.
 
 ## Stack and runtime assumptions
 
 - **Go 1.27+**, one binary, `net/http` + `go:embed`, functional dependencies: `github.com/shirou/gopsutil/v4` and `golang.org/x/sys` (Windows battery via `GetSystemPowerStatus`).
+- **Entry points**: `cmd/webtop` is the headless server and the only entry point that matters for serving; `cmd/webtop-tray` is an optional Windows-only launcher with a notification-area icon (ADR 0005). Both call `internal/app`, which owns config loading, binding and shutdown.
 - **Frontend**: vanilla HTML/CSS/JS in `web/`, embedded at build time. No framework, no bundler, no npm in the shipped path.
 - **Config**: `webtop.json` (path via `-config`), env overrides `WEBTOP_LISTEN`, `WEBTOP_TOKEN`.
 - **Windows host is the primary target.** gopsutil keeps Linux/macOS viable. LibreHardwareMonitor sensors and battery are Windows-relevant; sensors are off by default.
@@ -52,6 +54,7 @@ Non-goals:
 - [0002 — SSE instead of WebSocket](docs/adr/0002-sse-over-websocket.md)
 - [0003 — Optional LibreHardwareMonitor sensors](docs/adr/0003-optional-sensor-helper.md)
 - [0004 — LAN bind with shared token](docs/adr/0004-lan-token-auth.md)
+- [0005 — Optional Windows tray launcher](docs/adr/0005-tray-launcher.md)
 
 ## What not to do
 
