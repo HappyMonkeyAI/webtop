@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webtop</title>
+<link rel="stylesheet" href="/style.css">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem('webtop.theme');
+    const light = matchMedia('(prefers-color-scheme: light)').matches;
+    document.documentElement.dataset.theme = saved || (light ? 'daylight' : 'orbit');
+  } catch (e) {}
+})();
+</script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>webtop</div>
+  <div id="host" class="host">connecting…</div>
+  <div class="meta">
+    <span id="uptime" class="sub"></span>
+    <span id="clock" class="mono"></span>
+    <select id="themeSelect" class="theme-select" aria-label="Theme"></select>
+    <button id="themeToggle" class="icon-btn" type="button" title="Toggle light/dark">☀</button>
+    <span id="state" class="badge">connecting</span>
+  </div>
+</header>
+<main id="grid" class="grid"></main>
+<div id="login" class="login" hidden>
+  <h1>webtop</h1>
+  <p>Open this page once with <code>/?token=…</code> to set a session cookie for this browser.</p>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

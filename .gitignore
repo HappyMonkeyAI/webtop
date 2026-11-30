@@ -1,0 +1,23 @@
+# build output
+/dist/
+/webtop.exe
+/webtop
+
+# local config and secrets
+/webtop.json
+/webtop.local.json
+*.local.json
+.env
+
+# logs
+*.log
+
+# agent coordination metadata (never committed)
+.agent-manifest.json
+.agent-status.md
+.agent-tasks.json
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.vscode/

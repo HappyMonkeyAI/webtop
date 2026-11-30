@@ -1,0 +1,26 @@
+{
+  "listen": "0.0.0.0:8787",
+  "token": "change-me",
+  "interval_ms": 1000,
+  "history": 300,
+  "panels": {
+    "cpu": true,
+    "memory": true,
+    "disk": true,
+    "network": true,
+    "gpu": true,
+    "processes": false,
+    "sensors": false,
+    "battery": false,
+    "clock": true
+  },
+  "processes": {
+    "top": 8
+  },
+  "gpu": {
+    "provider": "nvidia-smi"
+  },
+  "sensors": {
+    "url": "http://127.0.0.1:8085/data.json"
+  }
+}
