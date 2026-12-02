@@ -58,7 +58,7 @@ Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access be
 
 | Group | Panels | Default |
 | --- | --- | --- |
-| Core | CPU total, per-core and user/system split; memory, swap and Windows commit charge; per-volume usage, file system and I/O activity; per-adapter rates, totals, packets, errors, addresses | on |
+| Core | CPU total, per-core and user/system split; memory, swap and Windows commit charge; disk throughput, operations per second and latency, per-volume usage, file system and activity; per-adapter rates, totals, session totals and peaks, packets, errors, addresses; min/avg/peak over each graph | on |
 | System | OS, kernel, architecture, CPU model, cores/threads, cache, installed RAM, boot time, process count | on |
 | GPU | NVIDIA utilisation, VRAM, temperature, power and limit, fan, current/max clocks, memory-controller and encoder/decoder load, P-state, PCIe link, driver (one long-lived `nvidia-smi`; falls back to the basic fields on old drivers) | on |
 | Optional | Processes (5 s): sort by CPU or memory, group by app, CPU as % of the machine or of one core; also feeds the "top apps" rows in the CPU and Memory cards. Battery (with time remaining), clock/uptime | off |
@@ -72,6 +72,7 @@ Disabled groups start no goroutine, no subprocess and no HTTP scrape. Sampling s
 
 - Fourteen presets in two groups. **Webtop:** Orbit (default dark glass), Daylight (light glass), Amber CRT, Phosphor (green), Nord. **ZeroG Terminal** (palettes adapted from [HappyMonkeyAI/ZeroGTerm](https://github.com/HappyMonkeyAI/ZeroGTerm), MIT): Tokyo Night, Light, Dracula, Nord, Solarized Dark, Monokai, One Dark, Synthwave, High contrast.
 - The sun/moon button toggles light/dark without losing your last dark palette; the first visit follows the OS colour scheme.
+- The Network ⚙ menu lists every adapter; untick one to hide it in this browser.
 - Drag a card by its header to reorder the grid (mouse, pen or touch). The ⚙ menu also has ← / → buttons for keyboard users.
 - Every card has a **⚙** menu to choose which stats it shows, switch it to double width, reset it, or hide it; **×** hides it directly. A dashed **+ Add panel** card at the end lists anything enabled on the host but hidden in this browser, plus **reset layout**.
 - The clock (card and header) shows the **monitored host's** time and zone by default, corrected for any difference between the host's and the viewer's clocks. Its ⚙ menu switches to this device's time, 12/24-hour, seconds, and can show the measured clock difference.

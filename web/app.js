@@ -18,6 +18,9 @@
     skews: [],
     hist: { cpu: [], mem: [], diskR: [], diskW: [], gpu: [] },
     netRows: new Map(),
+    // Interface byte counters when this page first saw each adapter, for
+    // "this session" totals. Survives card rebuilds, not page reloads.
+    netSession: new Map(),
     built: new Set(),
     last: {},
   };
@@ -310,6 +313,53 @@
     return r.unit ? s + ' ' + r.unit : s;
   }
 
+  const fmtMS = (v) => {
+    v = num(v);
+    return (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)) + ' ms';
+  };
+
+  // windowLabel names the span n samples cover at the configured interval.
+  function windowLabel(n) {
+    const secs = Math.round((n * ((state.cfg && state.cfg.interval_ms) || 1000)) / 1000);
+    return 'last ' + (secs >= 120 ? Math.round(secs / 60) + 'm' : secs + 's');
+  }
+
+  // statLine summarises each series over the graph window; fmts[i] formats
+  // series i. Reads "last 5m · min … · avg … · peak …".
+  function statLine(id, series, fmts) {
+    const node = $(id);
+    if (!node || node.hidden) return;
+    const n = series[0] ? series[0].length : 0;
+    if (n < 2) {
+      node.textContent = '';
+      return;
+    }
+    const parts = { min: [], avg: [], peak: [] };
+    series.forEach((arr, i) => {
+      let mn = Infinity;
+      let mx = -Infinity;
+      let sum = 0;
+      for (const v of arr) {
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+        sum += v;
+      }
+      const f = fmts[i] || fmts[0];
+      parts.min.push(f(mn));
+      parts.avg.push(f(sum / arr.length));
+      parts.peak.push(f(mx));
+    });
+    // Two series (read/write) do not fit min/avg/peak on one line, so the
+    // line shows peaks and the tooltip carries the averages.
+    if (series.length === 1) {
+      node.textContent = windowLabel(n) + ' · min ' + parts.min[0] + ' · avg ' + parts.avg[0] + ' · peak ' + parts.peak[0];
+      node.title = '';
+    } else {
+      node.textContent = windowLabel(n) + ' · peak ' + parts.peak.join(' · ');
+      node.title = 'average ' + parts.avg.join(' · ');
+    }
+  }
+
   const CPU_SCALE_OPT = {
     id: 'cpuScale', label: 'Process CPU as', type: 'select', def: 'machine',
     choices: [['machine', '% of whole machine'], ['core', '% of one core']],
@@ -354,6 +404,7 @@
       title: 'CPU',
       opts: [
         { id: 'spark', label: 'History graph', def: true },
+        { id: 'stats', label: 'Min / avg / peak of the graph', def: true },
         { id: 'cores', label: 'Per-core bars', def: true },
         { id: 'split', label: 'User / system split', def: true },
         { id: 'model', label: 'CPU model', def: true },
@@ -364,6 +415,7 @@
         '<div class="headline"><span id="cpuTotal" class="big">—</span><span class="unit">%</span>' +
         '<span id="cpuSplit" class="split sub" data-opt="split"></span></div>' +
         '<canvas id="cpuSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="cpuStats" class="sub stats" data-opt="stats"></div>' +
         '<div id="cpuCores" class="cores" data-opt="cores"></div>' +
         '<div id="cpuModel" class="sub ellipsis" data-opt="model"></div>' +
         '<div id="cpuMeta" class="sub">—</div>' +
@@ -377,6 +429,7 @@
         $('cpuSplit').textContent = 'user ' + num(c.user).toFixed(0) + '% · sys ' + num(c.system).toFixed(0) + '%' +
           (num(c.irq) >= 1 ? ' · irq ' + num(c.irq).toFixed(0) + '%' : '');
         drawSpark($('cpuSpark'), [state.hist.cpu], [cssVar('--accent')], 100);
+        statLine('cpuStats', [state.hist.cpu], [(v) => v.toFixed(0) + '%']);
 
         const cores = $('cpuCores');
         const list = c.per_core || [];
@@ -409,6 +462,7 @@
       title: 'Memory',
       opts: [
         { id: 'spark', label: 'History graph', def: false },
+        { id: 'stats', label: 'Min / avg / peak of the graph', def: false },
         { id: 'avail', label: 'Available', def: true },
         { id: 'swap', label: 'Swap / page file', def: true },
         { id: 'commit', label: 'Committed (Windows)', def: true },
@@ -419,6 +473,7 @@
         '<div class="ringrow">' + ring('memRing') +
         '<div><div id="memPct" class="big">—</div><div id="memMeta" class="sub">—</div></div></div>' +
         '<canvas id="memSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="memStats" class="sub stats" data-opt="stats"></div>' +
         '<div id="memKV" class="kvs"></div>' +
         '<div id="memTop" class="kvs top-apps" data-opt="topapps"></div>',
       data: (s) => s.mem,
@@ -427,6 +482,7 @@
         $('memPct').textContent = Math.round(num(m.used_pct)) + '%';
         $('memMeta').textContent = fmtBytes(m.used) + ' / ' + fmtBytes(m.total);
         drawSpark($('memSpark'), [state.hist.mem], [cssVar('--accent-2')], 100);
+        statLine('memStats', [state.hist.mem], [(v) => v.toFixed(0) + '%']);
         const box = $('memKV');
         kv(box, 'memory', 'avail', 'Available', fmtBytes(m.available), 'avail');
         kv(box, 'memory', 'swap', 'Swap',
@@ -443,6 +499,9 @@
       title: 'Disks',
       opts: [
         { id: 'spark', label: 'History graph', def: true },
+        { id: 'stats', label: 'Min / avg / peak of the graph', def: true },
+        { id: 'iops', label: 'Operations per second', def: true },
+        { id: 'latency', label: 'Latency (ms per operation)', def: true },
         { id: 'volumes', label: 'Volumes', def: true },
         { id: 'volio', label: 'Per-volume activity', def: true },
         { id: 'fstype', label: 'File system and size', def: false },
@@ -451,6 +510,8 @@
       html:
         '<div class="rates"><span>read <b id="diskR">—</b></span><span>write <b id="diskW">—</b></span></div>' +
         '<canvas id="diskSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="diskStats" class="sub stats" data-opt="stats"></div>' +
+        '<div id="diskKV" class="kvs"></div>' +
         '<div id="diskTotals" class="sub" data-opt="totals"></div>' +
         '<div id="disks" class="vols" data-opt="volumes"></div>',
       data: (s) => s.disk,
@@ -458,6 +519,12 @@
         $('diskR').textContent = fmtRate(d.read_bps);
         $('diskW').textContent = fmtRate(d.write_bps);
         drawSpark($('diskSpark'), [state.hist.diskR, state.hist.diskW], [cssVar('--accent'), cssVar('--accent-2')]);
+        statLine('diskStats', [state.hist.diskR, state.hist.diskW], [(v) => 'r ' + fmtRate(v), (v) => 'w ' + fmtRate(v)]);
+        const dkv = $('diskKV');
+        kv(dkv, 'disk', 'iops', 'Operations', d.read_iops !== undefined
+          ? Math.round(num(d.read_iops)) + ' r/s · ' + Math.round(num(d.write_iops)) + ' w/s' : '', 'iops');
+        kv(dkv, 'disk', 'lat', 'Latency', d.read_lat_ms !== undefined
+          ? fmtMS(d.read_lat_ms) + ' read · ' + fmtMS(d.write_lat_ms) + ' write' : '', 'latency');
         $('diskTotals').textContent = 'since boot: read ' + fmtBytes(d.read_total) + ' · written ' + fmtBytes(d.write_total);
 
         const vols = $('disks');
@@ -478,8 +545,10 @@
           bar.appendChild(fill);
           row.append(top, bar);
           if (opt('disk', 'volio') && v.has_io) {
+            const lat = opt('disk', 'latency') && (num(v.read_iops) + num(v.write_iops)) > 0
+              ? ' · ' + fmtMS(Math.max(num(v.read_lat_ms), num(v.write_lat_ms))) : '';
             row.appendChild(el('div', 'sub vol-io',
-              'r ' + fmtRate(v.read_bps) + ' · w ' + fmtRate(v.write_bps) + ' · active ' + Math.round(num(v.busy_pct)) + '%'));
+              'r ' + fmtRate(v.read_bps) + ' · w ' + fmtRate(v.write_bps) + ' · active ' + Math.round(num(v.busy_pct)) + '%' + lat));
           }
           vols.appendChild(row);
         }
@@ -491,12 +560,36 @@
       opts: [
         { id: 'spark', label: 'History graphs', def: true },
         { id: 'totals', label: 'Totals since boot', def: true },
+        { id: 'session', label: 'Since this page opened, and peaks', def: false },
         { id: 'packets', label: 'Packets per second', def: false },
         { id: 'errors', label: 'Errors and drops', def: false },
         { id: 'addrs', label: 'Addresses and MTU', def: false },
         { id: 'hideIdle', label: 'Hide idle adapters', def: false },
       ],
       html: '<div id="netList" class="netlist"><div class="sub" id="netEmpty">waiting for data…</div></div>',
+      // Adapter picker: 'ifaces' holds the names the viewer has unticked.
+      menuExtra(menu) {
+        const names = ((state.last.network && state.last.network.interfaces) || []).map((i) => i.name);
+        if (!names.length) return;
+        menu.appendChild(el('div', 'menu-title menu-sub', 'Adapters'));
+        for (const name of names) {
+          const label = el('label', 'menu-check');
+          const box = el('input');
+          box.type = 'checkbox';
+          const off = opt('network', 'ifaces');
+          box.checked = !(Array.isArray(off) && off.includes(name));
+          box.addEventListener('change', () => {
+            const cur = new Set(Array.isArray(opt('network', 'ifaces')) ? opt('network', 'ifaces') : []);
+            if (box.checked) cur.delete(name);
+            else cur.add(name);
+            setOpt('network', 'ifaces', [...cur]);
+            rerender('network');
+          });
+          label.append(box, el('span', 'ellipsis', name));
+          label.title = name;
+          menu.appendChild(label);
+        }
+      },
       data: (s) => s.net,
       render(n) {
         for (const i of n.interfaces || []) {
@@ -505,12 +598,19 @@
           row.up.textContent = '↑ ' + fmtRate(i.tx_bps);
           drawSpark(row.canvas, [row.rx, row.tx], [cssVar('--net-down'), cssVar('--net-up')]);
           kv(row.kv, 'network', 'totals', 'Total', '↓ ' + fmtBytes(i.rx_total) + ' · ↑ ' + fmtBytes(i.tx_total), 'totals');
+          const ses = state.netSession.get(i.name);
+          kv(row.kv, 'network', 'session', 'This session', ses
+            ? '↓ ' + fmtBytes(num(i.rx_total) - ses.rx) + ' · ↑ ' + fmtBytes(num(i.tx_total) - ses.tx) : '', 'session');
+          kv(row.kv, 'network', 'peak', 'Peak (' + windowLabel(row.rx.length) + ')',
+            '↓ ' + fmtRate(Math.max(0, ...row.rx)) + ' · ↑ ' + fmtRate(Math.max(0, ...row.tx)), 'session');
           kv(row.kv, 'network', 'pps', 'Packets', '↓ ' + Math.round(num(i.rx_pps)) + '/s · ↑ ' + Math.round(num(i.tx_pps)) + '/s', 'packets');
           kv(row.kv, 'network', 'err', 'Errors / drops', num(i.errors) + ' / ' + num(i.drops), 'errors');
           kv(row.kv, 'network', 'addr', 'Addresses', (i.addrs || []).join(', '), 'addrs');
           kv(row.kv, 'network', 'mtu', 'MTU', i.mtu ? String(i.mtu) : '', 'addrs');
           const recent = row.rx.slice(-30).concat(row.tx.slice(-30));
-          row.wrap.hidden = opt('network', 'hideIdle') && recent.length >= 5 && recent.every((v) => v < 1);
+          const picked = opt('network', 'ifaces');
+          row.wrap.hidden = (Array.isArray(picked) && picked.includes(i.name)) ||
+            (opt('network', 'hideIdle') && recent.length >= 5 && recent.every((v) => v < 1));
         }
       },
     },
@@ -520,6 +620,7 @@
       always: true,
       opts: [
         { id: 'spark', label: 'History graph', def: true },
+        { id: 'stats', label: 'Min / avg / peak of the graph', def: true },
         { id: 'vram', label: 'VRAM', def: true },
         { id: 'temp', label: 'Temperature', def: true },
         { id: 'power', label: 'Power', def: true },
@@ -535,6 +636,7 @@
         '<div class="ringrow">' + ring('gpuRing') +
         '<div class="grow"><div id="gpuUtil" class="big">—</div><div id="gpuName" class="sub ellipsis">—</div></div></div>' +
         '<canvas id="gpuSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="gpuStats" class="sub stats" data-opt="stats"></div>' +
         '<div id="gpuKV" class="kvs"></div>',
       data: (s) => s.gpu,
       render(g) {
@@ -547,6 +649,7 @@
         $('gpuName').textContent = g.name || 'GPU';
         $('gpuName').title = g.name || '';
         drawSpark($('gpuSpark'), [state.hist.gpu], [cssVar('--ok')], 100);
+        statLine('gpuStats', [state.hist.gpu], [(v) => v.toFixed(0) + '%']);
         const box = $('gpuKV');
         const mhz = (cur, max) => (cur || max ? Math.round(num(cur)) + (max ? ' / ' + Math.round(num(max)) : '') + ' MHz' : '');
         kv(box, 'gpu', 'vram', 'VRAM',
@@ -948,6 +1051,8 @@
       menu.appendChild(label);
     }
 
+    if (PANELS[key].menuExtra) PANELS[key].menuExtra(menu);
+
     const actions = el('div', 'menu-actions');
     const mk = (text, title, fn) => {
       const b = el('button', 'add-chip', text);
@@ -1181,6 +1286,15 @@
       push(state.hist.diskW, s.disk.write_bps);
     }
     if (s.gpu) push(state.hist.gpu, s.gpu.util);
+    if (s.net) {
+      for (const i of s.net.interfaces || []) {
+        const ses = state.netSession.get(i.name);
+        // A counter that went backwards means the adapter or host reset.
+        if (!ses || num(i.rx_total) < ses.rx || num(i.tx_total) < ses.tx) {
+          state.netSession.set(i.name, { rx: num(i.rx_total), tx: num(i.tx_total) });
+        }
+      }
+    }
     if (s.net && state.built.has('network')) {
       for (const i of s.net.interfaces || []) {
         const row = ensureNetRow(i.name);

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/disk"
 )
 
 func TestZoneLabel(t *testing.T) {
@@ -35,5 +36,17 @@ func TestCPUSplit(t *testing.T) {
 	}
 	if u, s, i := cpuSplit(cur, cur); u != 0 || s != 0 || i != 0 {
 		t.Errorf("zero interval should be zero, got %v/%v/%v", u, s, i)
+	}
+}
+
+func TestIODeltaRates(t *testing.T) {
+	var d ioDelta
+	d.add(
+		disk.IOCountersStat{ReadCount: 150, WriteCount: 40, ReadTime: 75, WriteTime: 80},
+		disk.IOCountersStat{ReadCount: 50, WriteCount: 40, ReadTime: 25, WriteTime: 80},
+	)
+	ri, wi, rl, wl := d.rates(2)
+	if ri != 50 || wi != 0 || rl != 0.5 || wl != 0 {
+		t.Errorf("rates = %v %v %v %v, want 50 0 0.5 0", ri, wi, rl, wl)
 	}
 }

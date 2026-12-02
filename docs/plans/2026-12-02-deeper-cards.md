@@ -16,12 +16,12 @@ Already shipped before this plan (commit `7fb683c`): draggable cards, per-card �
 - Top three apps inside the CPU card (by CPU) and Memory card (by memory). Needs `panels.processes` on the host; the block hides itself when there is no data.
 - Cost check (Ryzen AI 9 HX 370, ~585 processes, all panels, one viewer): 24 MB RSS, 0.41 s CPU over 20 s, unchanged from before the change.
 
-### Batch 2 — free derived stats
+### Batch 2 — free derived stats (done, 2026-12-02)
 
-- Disk latency (ms per I/O) and IOPS from the counters already read.
-- Min / average / peak over the graph window for each sparkline, computed in the browser.
-- Network totals since the page opened and peak rates, in the browser.
-- Network adapter picker in ⚙ (tick which adapters to show).
+- Disk operations per second and latency (ms per operation), in total and per volume, from count and time deltas of the counters already read (`read_iops`, `write_iops`, `read_lat_ms`, `write_lat_ms`). On Windows these use gopsutil's millisecond opt-in.
+- Min / average / peak over the graph window under the CPU, memory, disk and GPU graphs, computed in the browser (⚙ "Min / avg / peak of the graph"). Two-series graphs show peaks and put averages in the tooltip.
+- Network "this session" totals (from when the page first saw the adapter; reset if a counter goes backwards) and peak rates over the graph window.
+- Network adapter picker in ⚙: untick adapters to hide them; stored as `network.ifaces` in `webtop.layout`.
 
 ### Batch 3 — GPU correctness and depth
 

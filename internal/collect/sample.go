@@ -80,6 +80,12 @@ type Disk struct {
 	// Cumulative bytes since boot, summed over all devices.
 	ReadTotal  uint64 `json:"read_total"`
 	WriteTotal uint64 `json:"write_total"`
+	// Operations per second and average service time (ms per operation)
+	// across all devices since the previous tick.
+	ReadIOPS   float64 `json:"read_iops"`
+	WriteIOPS  float64 `json:"write_iops"`
+	ReadLatMS  float64 `json:"read_lat_ms"`
+	WriteLatMS float64 `json:"write_lat_ms"`
 }
 
 type Volume struct {
@@ -91,10 +97,14 @@ type Volume struct {
 	FSType  string  `json:"fstype,omitempty"`
 	// Per-volume I/O, when the OS reports counters keyed by the same name
 	// (drive letters on Windows, device names on Linux).
-	ReadBps  float64 `json:"read_bps"`
-	WriteBps float64 `json:"write_bps"`
-	BusyPct  float64 `json:"busy_pct"`
-	HasIO    bool    `json:"has_io,omitempty"`
+	ReadBps    float64 `json:"read_bps"`
+	WriteBps   float64 `json:"write_bps"`
+	BusyPct    float64 `json:"busy_pct"`
+	HasIO      bool    `json:"has_io,omitempty"`
+	ReadIOPS   float64 `json:"read_iops"`
+	WriteIOPS  float64 `json:"write_iops"`
+	ReadLatMS  float64 `json:"read_lat_ms"`
+	WriteLatMS float64 `json:"write_lat_ms"`
 }
 
 type Net struct {

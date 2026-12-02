@@ -292,6 +292,13 @@ func (c *CoreCollector) fillDisk(s *Sample, now time.Time) {
 	if secs > 0 {
 		out.ReadBps = float64(delta(read, c.lastDiskRead)) / secs
 		out.WriteBps = float64(delta(write, c.lastDiskWrite)) / secs
+		var sum ioDelta
+		for name, cur := range io {
+			if prev, ok := c.lastDiskDev[name]; ok {
+				sum.add(cur, prev)
+			}
+		}
+		out.ReadIOPS, out.WriteIOPS, out.ReadLatMS, out.WriteLatMS = sum.rates(secs)
 		for i := range out.Volumes {
 			v := &out.Volumes[i]
 			cur, ok := ioFor(io, v.Mount)
@@ -306,6 +313,9 @@ func (c *CoreCollector) fillDisk(s *Sample, now time.Time) {
 				busyMS = float64(delta(cur.IoTime, prev.IoTime))
 			}
 			v.BusyPct = round1(math.Min(100, busyMS/(secs*10)))
+			var d ioDelta
+			d.add(cur, prev)
+			v.ReadIOPS, v.WriteIOPS, v.ReadLatMS, v.WriteLatMS = d.rates(secs)
 			v.HasIO = true
 		}
 	}
@@ -315,6 +325,37 @@ func (c *CoreCollector) fillDisk(s *Sample, now time.Time) {
 	}
 	c.lastDiskRead, c.lastDiskWrite, c.lastDiskAt = read, write, now
 	s.Disk = out
+}
+
+// ioDelta accumulates counter differences between two disk readings.
+type ioDelta struct {
+	reads, writes   uint64
+	readMS, writeMS uint64
+}
+
+func (d *ioDelta) add(cur, prev disk.IOCountersStat) {
+	d.reads += delta(cur.ReadCount, prev.ReadCount)
+	d.writes += delta(cur.WriteCount, prev.WriteCount)
+	d.readMS += delta(cur.ReadTime, prev.ReadTime)
+	d.writeMS += delta(cur.WriteTime, prev.WriteTime)
+}
+
+// rates returns operations per second and average milliseconds per
+// operation. Latency is zero when there were no operations to time.
+func (d ioDelta) rates(secs float64) (readIOPS, writeIOPS, readLat, writeLat float64) {
+	readIOPS = round1(float64(d.reads) / secs)
+	writeIOPS = round1(float64(d.writes) / secs)
+	if d.reads > 0 {
+		readLat = round2(float64(d.readMS) / float64(d.reads))
+	}
+	if d.writes > 0 {
+		writeLat = round2(float64(d.writeMS) / float64(d.writes))
+	}
+	return
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
 }
 
 // diskIOCtx asks gopsutil for read/write times in milliseconds on Windows;
