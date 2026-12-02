@@ -116,6 +116,7 @@
 
   const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+  const fmtInt = (n) => Math.round(num(n)).toLocaleString();
   const level = (p) => (p >= 90 ? 'crit' : p >= 70 ? 'warn' : 'ok');
   const fmtPct = (n) => (Number.isFinite(n) ? n.toFixed(1) + '%' : '—');
   const num = (n) => Number(n) || 0;
@@ -225,6 +226,17 @@
   }
 
   /* ---------- layout preferences (localStorage only) ---------- */
+
+  // ?kiosk=1: a display-only wall view with no card tools, no add card and
+  // no dragging. The saved layout still applies.
+  const KIOSK = (() => {
+    try {
+      const v = new URLSearchParams(location.search).get('kiosk');
+      return v !== null && v !== '0' && v !== 'false';
+    } catch (e) {
+      return false;
+    }
+  })();
 
   const COMMON_OPTS = [{ id: 'wide', label: 'Double width', def: false }];
 
@@ -541,9 +553,11 @@
         { id: 'cores', label: 'Per-core bars', def: true },
         { id: 'split', label: 'User / system split', def: true },
         { id: 'model', label: 'CPU model', def: true },
+        { id: 'counts', label: 'Processes, threads, handles (Windows)', def: true },
         { id: 'topapps', label: 'Top apps (needs processes on host)', def: true },
         CPU_SCALE_OPT,
         { id: 'lhm', label: 'Extra readings from Sensors (LHM)', def: true },
+        { id: 'alert', label: 'Flag in the tab title when critical', def: true },
       ],
       html:
         '<div class="headline"><span id="cpuTotal" class="big">—</span><span class="unit">%</span>' +
@@ -553,6 +567,7 @@
         '<div id="cpuCores" class="cores" data-opt="cores"></div>' +
         '<div id="cpuModel" class="sub ellipsis" data-opt="model"></div>' +
         '<div id="cpuMeta" class="sub">—</div>' +
+        '<div id="cpuKV" class="kvs"></div>' +
         '<div id="cpuLHM" class="kvs" data-opt="lhm"></div>' +
         '<div id="cpuTop" class="kvs top-apps" data-opt="topapps"></div>',
       data: (s) => s.cpu,
@@ -589,6 +604,10 @@
         model.textContent = c.model || '';
         model.title = c.model || '';
         $('cpuMeta').textContent = (c.cores || list.length) + ' threads · ' + Math.round(num(c.mhz)) + ' MHz base';
+        const cbox = $('cpuKV');
+        kv(cbox, 'cpu', 'procs', 'Processes', c.processes ? fmtInt(c.processes) : '', 'counts');
+        kv(cbox, 'cpu', 'threads', 'Threads', c.threads ? fmtInt(c.threads) : '', 'counts');
+        kv(cbox, 'cpu', 'handles', 'Handles', c.handles ? fmtInt(c.handles) : '', 'counts');
         renderCPUSensors();
         renderTopApps('cpu');
       },
@@ -603,7 +622,9 @@
         { id: 'swap', label: 'Swap / page file', def: true },
         { id: 'commit', label: 'Committed (Windows)', def: true },
         { id: 'cache', label: 'Cache and buffers (Linux)', def: false },
+        { id: 'composition', label: 'Commit peak, system cache, kernel pools (Windows)', def: true },
         { id: 'topapps', label: 'Top apps (needs processes on host)', def: true },
+        { id: 'alert', label: 'Flag in the tab title when critical', def: true },
       ],
       html:
         '<div class="ringrow">' + ring('memRing') +
@@ -627,6 +648,10 @@
           m.commit_limit ? fmtBytes(m.commit_total) + ' / ' + fmtBytes(m.commit_limit) : '', 'commit');
         kv(box, 'memory', 'cached', 'Cached', m.cached ? fmtBytes(m.cached) : '', 'cache');
         kv(box, 'memory', 'buffers', 'Buffers', m.buffers ? fmtBytes(m.buffers) : '', 'cache');
+        kv(box, 'memory', 'commitPeak', 'Commit peak', m.commit_peak ? fmtBytes(m.commit_peak) : '', 'composition');
+        kv(box, 'memory', 'sysCache', 'System cache', m.system_cache ? fmtBytes(m.system_cache) : '', 'composition');
+        kv(box, 'memory', 'paged', 'Paged pool', m.kernel_paged ? fmtBytes(m.kernel_paged) : '', 'composition');
+        kv(box, 'memory', 'nonpaged', 'Non-paged pool', m.kernel_nonpaged ? fmtBytes(m.kernel_nonpaged) : '', 'composition');
         renderTopApps('memory');
       },
     },
@@ -639,6 +664,7 @@
         { id: 'iops', label: 'Operations per second', def: true },
         { id: 'latency', label: 'Latency (ms per operation)', def: true },
         { id: 'volumes', label: 'Volumes', def: true },
+        { id: 'alert', label: 'Flag in the tab title when a volume is 95% full', def: true },
         { id: 'volio', label: 'Per-volume activity', def: true },
         { id: 'fstype', label: 'File system and size', def: false },
         { id: 'totals', label: 'Totals since boot', def: false },
@@ -773,6 +799,7 @@
         { id: 'pcie', label: 'PCIe link', def: false },
         { id: 'driver', label: 'Driver version', def: false },
         { id: 'lhm', label: 'Extra readings from Sensors (LHM)', def: true },
+        { id: 'alert', label: 'Flag in the tab title at 85 °C or hotter', def: true },
       ],
       html:
         '<div class="ringrow">' + ring('gpuRing') +
@@ -1326,6 +1353,10 @@
   // enableDrag lets a card be picked up by its header and dropped elsewhere
   // in the grid. Pointer events cover mouse, pen and touch alike.
   function enableDrag(sec, head) {
+    if (KIOSK) {
+      head.title = '';
+      return;
+    }
     head.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || e.target.closest('button,select,input')) return;
       const start = sec.getBoundingClientRect();
@@ -1457,6 +1488,24 @@
     });
     chooser.appendChild(reset);
 
+    const exp = el('button', 'add-chip', 'export layout');
+    exp.type = 'button';
+    exp.title = 'Save panel order, settings and hidden panels to a file';
+    exp.addEventListener('click', exportLayout);
+    const imp = el('button', 'add-chip', 'import layout');
+    imp.type = 'button';
+    imp.title = 'Load a layout saved with "export layout"';
+    const file = el('input');
+    file.type = 'file';
+    file.accept = 'application/json,.json';
+    file.hidden = true;
+    file.addEventListener('change', () => {
+      if (file.files && file.files[0]) importLayout(file.files[0]);
+      file.value = '';
+    });
+    imp.addEventListener('click', () => file.click());
+    chooser.append(exp, imp, file);
+
     toggle.addEventListener('click', () => {
       chooser.hidden = !chooser.hidden;
       toggle.setAttribute('aria-expanded', String(!chooser.hidden));
@@ -1464,6 +1513,54 @@
     });
     sec.append(toggle, hint, chooser);
     grid.appendChild(sec);
+  }
+
+  function exportLayout() {
+    const data = {
+      webtop_layout: 1,
+      order: panelOrder(),
+      opts: layout.opts,
+      hidden: [...hidden],
+      theme: store.get('webtop.theme') || undefined,
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = el('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'webtop-layout' + (state.hostName ? '-' + state.hostName.replace(/[^\w.-]+/g, '_') : '') + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // Only known panel keys, option ids and plain values are taken from the
+  // file; everything else in it is ignored.
+  function importLayout(fileObj) {
+    fileObj.text().then((text) => {
+      const d = JSON.parse(text);
+      if (!d || d.webtop_layout !== 1) throw new Error('not a webtop layout file');
+      const known = (k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(PANELS, k);
+      const order = Array.isArray(d.order) ? d.order.filter(known) : [];
+      const opts = {};
+      if (d.opts && typeof d.opts === 'object') {
+        for (const k of Object.keys(d.opts)) {
+          const o = d.opts[k];
+          if (!known(k) || !o || typeof o !== 'object') continue;
+          opts[k] = {};
+          for (const id of Object.keys(o)) {
+            const v = o[id];
+            if (['boolean', 'number', 'string'].includes(typeof v)) opts[k][id] = v;
+            else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) opts[k][id] = v.slice();
+          }
+        }
+      }
+      layout = { order, opts };
+      hidden = new Set(Array.isArray(d.hidden) ? d.hidden.filter(known) : []);
+      persistLayout();
+      persistHidden();
+      if (typeof d.theme === 'string' && themeById(d.theme)) applyTheme(d.theme);
+      buildCards(state.cfg && state.cfg.panels);
+    }).catch((err) => window.alert('Could not import layout: ' + err.message));
   }
 
   function buildCards(p) {
@@ -1477,7 +1574,8 @@
       card(key);
       state.built.add(key);
     }
-    addPanelCard(p);
+    if (!KIOSK) addPanelCard(p);
+    state.alertSig = undefined;
     for (const k of state.built) {
       if (state.last[k] !== undefined) PANELS[k].render(state.last[k]);
     }
@@ -1549,6 +1647,10 @@
         host.textContent = s.host.name || '—';
         host.title = s.host.os || '';
       }
+      if (s.host.name && s.host.name !== state.hostName) {
+        state.hostName = s.host.name;
+        state.alertSig = undefined;
+      }
       if (Number.isFinite(s.host.uptime_s)) {
         state.uptime = { seconds: s.host.uptime_s, at: Date.now() };
       }
@@ -1572,7 +1674,67 @@
       renderTopApps('memory');
     }
     state.lastTick = Date.now();
+    updateAlerts();
     setState('live');
+  }
+
+  /* ---------- critical flags (visual only) ---------- */
+
+  // Each check returns a short reason, or '' when the panel is fine. CPU and
+  // memory use the mean of the last few samples so a single spike does not
+  // flash the tab.
+  const recentMean = (arr, n) => {
+    const tail = arr.slice(-n);
+    return tail.length ? tail.reduce((a, b) => a + b, 0) / tail.length : 0;
+  };
+  const ALERTS = {
+    cpu: () => {
+      const v = recentMean(state.hist.cpu, 5);
+      return v >= 90 ? 'CPU ' + v.toFixed(0) + '%' : '';
+    },
+    memory: () => {
+      const v = recentMean(state.hist.mem, 3);
+      return v >= 90 ? 'memory ' + v.toFixed(0) + '%' : '';
+    },
+    disk: (d) => {
+      const full = ((d && d.volumes) || []).filter((v) => num(v.used_pct) >= 95);
+      return full.length ? full.map((v) => v.mount + ' ' + Math.round(num(v.used_pct)) + '% full').join(', ') : '';
+    },
+    gpu: () => {
+      const hot = (state.gpuList || []).filter((g) => num(g.temp_c) >= 85);
+      return hot.length ? hot.map((g) => 'GPU ' + (g.index || 0) + ' ' + Math.round(num(g.temp_c)) + ' °C').join(', ') : '';
+    },
+  };
+
+  function updateAlerts() {
+    const reasons = [];
+    for (const key of Object.keys(ALERTS)) {
+      const sec = grid.querySelector('.card[data-panel="' + key + '"]');
+      const why = state.built.has(key) && opt(key, 'alert') ? ALERTS[key](state.last[key]) : '';
+      if (sec) {
+        sec.classList.toggle('alerting', !!why);
+        sec.title = why ? 'Critical: ' + why : '';
+      }
+      if (why) reasons.push(why);
+    }
+    const sig = reasons.join('; ');
+    if (sig === state.alertSig) return;
+    state.alertSig = sig;
+    const host = state.hostName ? state.hostName + ' · webtop' : 'webtop';
+    document.title = sig ? '⚠ ' + sig + ' · ' + host : host;
+    setFavicon(sig ? cssVar('--crit') : cssVar('--accent'));
+  }
+
+  function setFavicon(color) {
+    let link = document.querySelector('link[rel="icon"]');
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      document.head.appendChild(link);
+    }
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="' +
+      (color || '#888') + '"/></svg>';
+    link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
   }
 
   function setState(text) {
@@ -1643,6 +1805,7 @@
     }
   });
 
+  if (KIOSK) document.body.classList.add('kiosk');
   initTheme();
   boot();
 })();

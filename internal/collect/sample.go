@@ -58,6 +58,10 @@ type CPU struct {
 	User   float64 `json:"user"`
 	System float64 `json:"system"`
 	IRQ    float64 `json:"irq,omitempty"`
+	// System-wide counts (Windows only).
+	Processes int `json:"processes,omitempty"`
+	Threads   int `json:"threads,omitempty"`
+	Handles   int `json:"handles,omitempty"`
 }
 
 type Mem struct {
@@ -74,6 +78,11 @@ type Mem struct {
 	CommitLimit uint64 `json:"commit_limit,omitempty"`
 	Cached      uint64 `json:"cached,omitempty"`
 	Buffers     uint64 `json:"buffers,omitempty"`
+	// Windows memory composition from GetPerformanceInfo.
+	CommitPeak     uint64 `json:"commit_peak,omitempty"`
+	SystemCache    uint64 `json:"system_cache,omitempty"`
+	KernelPaged    uint64 `json:"kernel_paged,omitempty"`
+	KernelNonpaged uint64 `json:"kernel_nonpaged,omitempty"`
 }
 
 type Disk struct {

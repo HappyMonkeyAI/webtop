@@ -176,6 +176,7 @@ func (c *CoreCollector) fillCPU(s *Sample) {
 	for i, v := range pct {
 		out.PerCore[i] = round1(v)
 	}
+	fillCPUPlatform(out)
 	if t, err := cpu.Times(false); err == nil && len(t) > 0 {
 		if c.lastTime != nil {
 			out.User, out.System, out.IRQ = cpuSplit(*c.lastTime, t[0])

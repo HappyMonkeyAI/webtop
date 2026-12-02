@@ -39,12 +39,19 @@ Already shipped before this plan (commit `7fb683c`): draggable cards, per-card �
 - Power card (browser-only; appears when the host enables `sensors`): total of CPU package and NVIDIA GPU power with history and min/avg/peak, plus a breakdown. Other GPUs (usually integrated, already inside the CPU package) and PSUs are listed but not added. Battery rate comes from LHM, so no battery IOCTL was needed.
 - Verified against a fake LHM feed with CPU, iGPU, NVIDIA, NVMe and battery devices.
 
+### Batch 5 — Windows counters, critical flags, layout files, kiosk (done, 2026-12-02)
+
+- One `K32GetPerformanceInfo` call (kernel32, no new dependency) per sample: Memory card gets commit peak, system cache, paged and non-paged pool; CPU card gets system-wide processes, threads and handles. A Windows test checks the struct layout against live values (page size, plausible counts).
+- Critical flags, visual only and on by default per card: CPU ≥ 90 % (mean of 5 samples), Memory ≥ 90 % (mean of 3), a volume ≥ 95 % full, GPU ≥ 85 °C. The card gets a red outline and the tab title and favicon carry "⚠" and the reason. Thresholds are fixed for now.
+- "export layout" / "import layout" in the add card: a JSON file (`webtop_layout: 1`) with order, per-card options, hidden panels and theme. Import keeps only known panel keys and plain option values. This also covers presets.
+- `?kiosk=1`: no card tools, add card, theme controls or dragging.
+- Verified in the browser on this laptop (memory really was at 90 %, so the flag fired live), import of a file with unknown panels and nested values, export round trip, kiosk render, no console errors. Spot check: 24 MB RSS, 0.30 s CPU over 10 s with one viewer (earlier 0.19 s; the machine was busier, not re-measured idle).
+
 ### Later / maybe
 
-- `GetPerformanceInfo` (Windows): system cache, kernel paged/non-paged, commit peak, handle and thread counts.
 - Link speed, Wi-Fi network name and signal.
-- Per-card warn/critical thresholds with tab-title and favicon badges (visual only; no alerting service).
-- Layout presets and layout export/import; graph range 1 m / 5 m; kiosk/dense mode; "copy hardware report" from `/api/snapshot`.
+- Editable thresholds per card.
+- Graph range 1 m / 5 m; dense mode; "copy hardware report" from `/api/snapshot`.
 - World clock and month calendar on the clock card.
 
 ## Rejected

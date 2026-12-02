@@ -58,7 +58,7 @@ Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access be
 
 | Group | Panels | Default |
 | --- | --- | --- |
-| Core | CPU total, per-core and user/system split; memory, swap and Windows commit charge; disk throughput, operations per second and latency, per-volume usage, file system and activity; per-adapter rates, totals, session totals and peaks, packets, errors, addresses; min/avg/peak over each graph | on |
+| Core | CPU total, per-core and user/system split, system-wide processes, threads and handles (Windows); memory, swap, Windows commit charge and peak, system cache, paged and non-paged pool; disk throughput, operations per second and latency, per-volume usage, file system and activity; per-adapter rates, totals, session totals and peaks, packets, errors, addresses; min/avg/peak over each graph | on |
 | System | OS, kernel, architecture, CPU model, cores/threads, cache, installed RAM, boot time, process count | on |
 | GPU | NVIDIA utilisation, VRAM (with a graph line), temperature, power and limit, fan, current/max clocks, clock limits (throttle reasons), memory-controller and encoder/decoder load, P-state, PCIe link, driver; a picker when there are several GPUs (one long-lived `nvidia-smi`, stepping down to fewer fields on old drivers). Without NVIDIA, an AMD/Intel GPU from LHM | on |
 | Optional | Processes (5 s): sort by CPU or memory, group by app, CPU as % of the machine or of one core; also feeds the "top apps" rows in the CPU and Memory cards. Battery (with time remaining), clock/uptime | off |
@@ -75,7 +75,9 @@ Disabled groups start no goroutine, no subprocess and no HTTP scrape. Sampling s
 - The sun/moon button toggles light/dark without losing your last dark palette; the first visit follows the OS colour scheme.
 - The Network ⚙ menu lists every adapter; untick one to hide it in this browser.
 - Drag a card by its header to reorder the grid (mouse, pen or touch). The ⚙ menu also has ← / → buttons for keyboard users.
-- Every card has a **⚙** menu to choose which stats it shows, switch it to double width, reset it, or hide it; **×** hides it directly. A dashed **+ Add panel** card at the end lists anything enabled on the host but hidden in this browser, plus **reset layout**.
+- Every card has a **⚙** menu to choose which stats it shows, switch it to double width, reset it, or hide it; **×** hides it directly. A dashed **+ Add panel** card at the end lists anything enabled on the host but hidden in this browser, plus **reset layout**, **export layout** (downloads a JSON file with order, settings, hidden panels and theme) and **import layout** (loads one; unknown panels and settings are ignored). Use export/import to copy a layout to another browser or keep presets.
+- **Critical flags** (visual only, nothing is sent anywhere): the CPU card at 90 % or more averaged over five samples, Memory at 90 % over three, Disks when a volume is 95 % full, and GPU at 85 °C or hotter get a red outline, and the browser tab title and icon show "⚠" with the reason. Each card's ⚙ has "Flag in the tab title" to turn it off.
+- **Kiosk view:** open `/?kiosk=1` for a wall display with no ⚙/× buttons, add card, theme controls or dragging. It uses the layout saved in that browser.
 - The clock (card and header) shows the **monitored host's** time and zone by default, corrected for any difference between the host's and the viewer's clocks. Its ⚙ menu switches to this device's time, 12/24-hour, seconds, and can show the measured clock difference.
 - Theme, order, per-card settings and hidden panels are stored in `localStorage` per browser (`webtop.theme`, `webtop.themeDark`, `webtop.layout`, `webtop.hidden`). The host config still decides which panels exist at all; preferences never leave the viewer.
 

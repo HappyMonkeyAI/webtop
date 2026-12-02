@@ -818,3 +818,16 @@ body.is-dragging { user-select: none; -webkit-user-select: none; cursor: grabbin
   color: var(--muted);
 }
 .labelled .kvr span { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+
+/* Critical flag (visual only): outline the card; the tab title and favicon
+   carry the reason. */
+.card.alerting {
+  border-color: var(--crit);
+  box-shadow: 0 0 0 1px var(--crit), 0 12px 34px var(--shadow);
+}
+
+/* ?kiosk=1: display-only wall view. */
+body.kiosk .card-tools,
+body.kiosk .theme-select,
+body.kiosk #themeToggle { display: none; }
+body.kiosk .card-head { cursor: default; }
