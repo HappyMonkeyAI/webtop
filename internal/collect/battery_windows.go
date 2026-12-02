@@ -39,6 +39,10 @@ func ReadBattery() *Battery {
 	if b.AC {
 		b.State = "ac"
 	}
+	// 0xFFFFFFFF means unknown (on AC, or Windows has no estimate yet).
+	if !b.AC && st.BatteryLifeTime != 0xFFFFFFFF {
+		b.RemainingS = int(st.BatteryLifeTime)
+	}
 	if st.BatteryFlag&8 != 0 {
 		b.State = "charging"
 	}

@@ -36,3 +36,20 @@ func TestParseGPUCSVTooShort(t *testing.T) {
 		t.Fatal("expected error for short line")
 	}
 }
+
+func TestParseGPUCSVExtended(t *testing.T) {
+	line := "RTX, 31, 2048, 24463, 61, 84.5, 40, 2100, 8100, 581.42, P2, 175.00, 12, 3, [N/A], 4, 16, 3090, 12001"
+	g, err := ParseGPUCSV(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Driver != "581.42" || g.PState != "P2" || g.PowerLimitW != 175 {
+		t.Errorf("driver/pstate/limit wrong: %+v", g)
+	}
+	if g.MemUtil != 12 || g.EncUtil != 3 || g.DecUtil != 0 {
+		t.Errorf("utilisation fields wrong: %+v", g)
+	}
+	if g.PCIeGen != 4 || g.PCIeWidth != 16 || g.MaxCoreMHz != 3090 || g.MaxMemMHz != 12001 {
+		t.Errorf("link/clock fields wrong: %+v", g)
+	}
+}

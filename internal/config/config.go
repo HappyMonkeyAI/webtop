@@ -21,6 +21,7 @@ type Panels struct {
 	Sensors   bool `json:"sensors"`
 	Battery   bool `json:"battery"`
 	Clock     bool `json:"clock"`
+	System    bool `json:"system"`
 }
 
 type Processes struct {
@@ -58,6 +59,7 @@ func Default() Config {
 			Network: true,
 			GPU:     true,
 			Clock:   true,
+			System:  true,
 		},
 		Processes: Processes{Top: 8},
 		GPU:       GPU{Provider: "nvidia-smi"},

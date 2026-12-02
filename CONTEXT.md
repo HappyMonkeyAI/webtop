@@ -31,7 +31,10 @@ Non-goals:
 - **GPU**: NVIDIA via a long-lived `nvidia-smi --query-gpu ... -l 1` child process; panel is disabled automatically when the binary is absent.
 - **SSE**: `hello` carries the sanitised config and the most recent 60 samples; each `tick` carries one sample. Ring history stays in memory (default 300).
 - **Battery** is read on Windows only (`GetSystemPowerStatus`); other platforms omit it.
-- **Theming is client-side.** All colours are CSS variables in `web/style.css` under `[data-theme=…]` blocks; the theme picker and panel show/hide state live in `localStorage`, never on the server. Sparkline colours read the variables at draw time so new palettes need no JS changes.
+- **Theming and layout are client-side.** All colours are CSS variables in `web/style.css` under `[data-theme=…]` blocks; the theme, card order, per-card ⚙ settings and show/hide state live in `localStorage`, never on the server. Sparkline colours read the variables at draw time so new palettes need no JS changes.
+- **Panels are a registry.** `PANELS` in `web/app.js` declares each card's title, markup, `opts` (its ⚙ settings) and `render`; elements tagged `data-opt` are shown or hidden by those settings. A new stat is a sample field plus a `kv(...)` row tied to an option.
+- **Host time.** Each sample's `host` carries `time_ms`, `tz_offset_s` and `tz`; the browser measures skew from live ticks only (never replayed history) and renders host time by shifting into UTC.
+- **System** is a core panel (on by default) carrying static inventory; its pointer is reused between ticks, process count refreshes every 10 s.
 
 ## Non-negotiables
 

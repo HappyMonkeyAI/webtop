@@ -150,7 +150,6 @@ func (h *Hub) run(ctx context.Context) {
 	var lastProcsAt time.Time
 	var lastBattery *collect.Battery
 	var lastBatteryAt time.Time
-	var lastSensors *collect.Sensors
 	var lastSensorsAt time.Time
 
 	ticker := time.NewTicker(h.opts.Interval)
@@ -175,11 +174,16 @@ func (h *Hub) run(ctx context.Context) {
 				lastBatteryAt = now
 			}
 			s.Battery = lastBattery
+			// The full LHM tree can be tens of KB, so it rides only on the
+			// tick that refreshed it; viewers keep the last one they saw. A
+			// failed read sends an empty set so stale values are cleared.
 			if sensors != nil && (lastSensorsAt.IsZero() || now.Sub(lastSensorsAt) >= 5*time.Second) {
-				lastSensors = sensors.Sample()
 				lastSensorsAt = now
+				s.Sensors = sensors.Sample()
+				if s.Sensors == nil {
+					s.Sensors = &collect.Sensors{}
+				}
 			}
-			s.Sensors = lastSensors
 			h.publish(s)
 		}
 	}

@@ -3,6 +3,7 @@ package collect
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -74,9 +75,15 @@ func (s *SensorCollector) fail(now time.Time) {
 type lhmNode struct {
 	Text     string    `json:"Text"`
 	Value    string    `json:"Value"`
+	Min      string    `json:"Min"`
+	Max      string    `json:"Max"`
 	SensorID string    `json:"SensorId"`
 	Children []lhmNode `json:"Children"`
 }
+
+// maxReadings caps how many LHM sensors are forwarded per sample, so a
+// server board with hundreds of channels cannot bloat every SSE tick.
+const maxReadings = 400
 
 func ParseLHM(body []byte) *Sensors {
 	var root lhmNode
@@ -84,30 +91,61 @@ func ParseLHM(body []byte) *Sensors {
 		return nil
 	}
 	var temps, fans []Sensor
-	var walk func(n lhmNode)
-	walk = func(n lhmNode) {
+	var devices []SensorDevice
+	index := map[string]int{}
+	count := 0
+
+	// LHM nests sensors as hardware > type group ("Temperatures") > sensor,
+	// so the hardware a sensor belongs to is its grandparent.
+	var walk func(n lhmNode, parents []string)
+	walk = func(n lhmNode, parents []string) {
 		if n.SensorID != "" && n.Value != "" {
 			v := parseSensorValue(n.Value)
 			label := strings.TrimSpace(n.Text)
 			if label == "" {
 				label = n.SensorID
 			}
-			switch {
-			case strings.Contains(n.SensorID, "/temperature/"):
+			kind := sensorKind(n.SensorID)
+			switch kind {
+			case "temperature":
 				if v > -100 && v < 200 {
 					temps = append(temps, Sensor{Label: label, C: round1(v)})
 				}
-			case strings.Contains(n.SensorID, "/fan/"):
+			case "fan":
 				if v >= 0 {
 					fans = append(fans, Sensor{Label: label, RPM: round0(v)})
 				}
 			}
+			if count < maxReadings {
+				hw := "Other"
+				if len(parents) >= 2 {
+					hw = parents[len(parents)-2]
+				}
+				i, ok := index[hw]
+				if !ok {
+					i = len(devices)
+					index[hw] = i
+					devices = append(devices, SensorDevice{Name: hw})
+				}
+				devices[i].Readings = append(devices[i].Readings, Reading{
+					Label: label,
+					Kind:  kind,
+					Value: round3(v),
+					Min:   round3(parseSensorValue(n.Min)),
+					Max:   round3(parseSensorValue(n.Max)),
+					Unit:  sensorUnit(n.Value),
+				})
+				count++
+			}
 		}
-		for _, ch := range n.Children {
-			walk(ch)
+		if len(n.Children) > 0 {
+			next := append(parents[:len(parents):len(parents)], strings.TrimSpace(n.Text))
+			for _, ch := range n.Children {
+				walk(ch, next)
+			}
 		}
 	}
-	walk(root)
+	walk(root, nil)
 
 	sort.SliceStable(temps, func(i, j int) bool {
 		return tempScore(temps[i].Label) < tempScore(temps[j].Label)
@@ -118,7 +156,30 @@ func ParseLHM(body []byte) *Sensors {
 	if len(fans) > 8 {
 		fans = fans[:8]
 	}
-	return &Sensors{Temps: temps, Fans: fans}
+	return &Sensors{Temps: temps, Fans: fans, Hardware: devices}
+}
+
+// sensorKind returns the type segment of an LHM SensorId such as
+// "/amdcpu/0/temperature/2" (the second-to-last path element).
+func sensorKind(id string) string {
+	parts := strings.Split(strings.Trim(id, "/"), "/")
+	if len(parts) < 2 {
+		return "other"
+	}
+	return strings.ToLower(parts[len(parts)-2])
+}
+
+// sensorUnit is whatever follows the number in an LHM value ("1.25 V" -> "V").
+func sensorUnit(s string) string {
+	fields := strings.Fields(strings.TrimSpace(s))
+	if len(fields) < 2 {
+		return ""
+	}
+	return strings.Join(fields[1:], " ")
+}
+
+func round3(v float64) float64 {
+	return math.Round(v*1000) / 1000
 }
 
 func tempScore(label string) int {

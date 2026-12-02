@@ -58,10 +58,13 @@ Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access be
 
 | Group | Panels | Default |
 | --- | --- | --- |
-| Core | CPU total + per-core, memory/swap, per-volume disk + aggregate I/O, per-adapter network | on |
-| GPU | NVIDIA utilisation, VRAM, temperature, power, fan, clocks (one long-lived `nvidia-smi`) | on |
-| Optional | Top processes (5 s), battery, clock/uptime | off |
-| Sensors | CPU/motherboard temperatures and fans via LibreHardwareMonitor (5 s) | off |
+| Core | CPU total, per-core and user/system split; memory, swap and Windows commit charge; per-volume usage, file system and I/O activity; per-adapter rates, totals, packets, errors, addresses | on |
+| System | OS, kernel, architecture, CPU model, cores/threads, cache, installed RAM, boot time, process count | on |
+| GPU | NVIDIA utilisation, VRAM, temperature, power and limit, fan, current/max clocks, memory-controller and encoder/decoder load, P-state, PCIe link, driver (one long-lived `nvidia-smi`; falls back to the basic fields on old drivers) | on |
+| Optional | Top processes (5 s), battery (with time remaining), clock/uptime | off |
+| Sensors | Every LibreHardwareMonitor reading (temperatures, fans, power, loads, clocks, voltages, data), grouped by device, with min/max (5 s) | off |
+
+Cards show a sensible subset by default; the rest is switched on per card from its ⚙ menu.
 
 Disabled groups start no goroutine, no subprocess and no HTTP scrape. Sampling stops entirely when the last viewer disconnects.
 
@@ -69,8 +72,10 @@ Disabled groups start no goroutine, no subprocess and no HTTP scrape. Sampling s
 
 - Fourteen presets in two groups. **Webtop:** Orbit (default dark glass), Daylight (light glass), Amber CRT, Phosphor (green), Nord. **ZeroG Terminal** (palettes adapted from [HappyMonkeyAI/ZeroGTerm](https://github.com/HappyMonkeyAI/ZeroGTerm), MIT): Tokyo Night, Light, Dracula, Nord, Solarized Dark, Monokai, One Dark, Synthwave, High contrast.
 - The sun/moon button toggles light/dark without losing your last dark palette; the first visit follows the OS colour scheme.
-- Every card has a subtle **×** to hide it, and a dashed **+ Add panel** card sits at the end listing anything enabled on the host but hidden in this browser.
-- Theme and hidden panels are stored in `localStorage` per browser (`webtop.theme`, `webtop.themeDark`, `webtop.hidden`). The host config still decides which panels exist at all; preferences never leave the viewer.
+- Drag a card by its header to reorder the grid (mouse, pen or touch). The ⚙ menu also has ← / → buttons for keyboard users.
+- Every card has a **⚙** menu to choose which stats it shows, switch it to double width, reset it, or hide it; **×** hides it directly. A dashed **+ Add panel** card at the end lists anything enabled on the host but hidden in this browser, plus **reset layout**.
+- The clock (card and header) shows the **monitored host's** time and zone by default, corrected for any difference between the host's and the viewer's clocks. Its ⚙ menu switches to this device's time, 12/24-hour, seconds, and can show the measured clock difference.
+- Theme, order, per-card settings and hidden panels are stored in `localStorage` per browser (`webtop.theme`, `webtop.themeDark`, `webtop.layout`, `webtop.hidden`). The host config still decides which panels exist at all; preferences never leave the viewer.
 
 ## Configuration
 
@@ -84,7 +89,7 @@ See [webtop.example.json](webtop.example.json).
 2. Options → Remote Web Server → enable, port `8085`.
 3. Set `"panels": { "sensors": true }` and keep `sensors.url` at `http://127.0.0.1:8085/data.json`.
 
-If LHM is stopped, the Sensors card shows "unavailable" and the scrape backs off; every other panel keeps updating.
+If LHM is stopped, the Sensors card shows "unavailable" and the scrape backs off; every other panel keeps updating. Sensor data rides only on the tick that refreshed it (every 5 s), so a large sensor tree does not inflate every SSE tick; at most 400 readings are forwarded.
 
 ## Measured footprint
 
@@ -95,6 +100,8 @@ Windows 11 26H2, 24-core RTX 5090 laptop, 1 s cadence, 2026-11-30:
 | All panels + viewer (process scan every 5 s) | ~55 MB | 0.28 s CPU over ~10 s |
 | Default panels + viewer | 17–18 MB | below 15 ms over a 6 s session |
 | Default panels, no viewer, 10 s idle | ~17 MB | 0 s (below Windows 15.6 ms CPU-time resolution) |
+
+Spot check after the extended-telemetry change (2026-12-02, Ryzen AI 9 HX 370 laptop, all panels incl. processes, one viewer): 24 MB RSS, 0.19 s CPU over 10 s.
 | Binary | 7.8 MB stripped | |
 
 ## HTTP surface

@@ -11,9 +11,15 @@
     paused: false,
     lastTick: 0,
     uptime: null,
+    // Host clock: skew is host minus browser wall clock in ms (max of recent
+    // ticks, since network delay only ever makes it look smaller); offset is
+    // the host's UTC offset in seconds.
+    hostClock: null,
+    skews: [],
     hist: { cpu: [], mem: [], diskR: [], diskW: [], gpu: [] },
     netRows: new Map(),
-    refs: {},
+    built: new Set(),
+    last: {},
   };
 
   const THEMES = [
@@ -33,11 +39,6 @@
     { id: 'zg-contrast', name: 'High contrast', group: 'ZeroG Terminal', dark: true },
   ];
 
-  const PANEL_LABELS = {
-    cpu: 'CPU', memory: 'Memory', disk: 'Disks', network: 'Network', gpu: 'GPU',
-    processes: 'Processes', sensors: 'Sensors', battery: 'Battery', clock: 'Clock',
-  };
-
   const store = {
     get(k) {
       try { return localStorage.getItem(k); } catch (e) { return null; }
@@ -45,7 +46,12 @@
     set(k, v) {
       try { localStorage.setItem(k, v); } catch (e) {}
     },
+    del(k) {
+      try { localStorage.removeItem(k); } catch (e) {}
+    },
   };
+
+  /* ---------- theme ---------- */
 
   const themeById = (id) => THEMES.find((t) => t.id === id);
   const prefersLight = matchMedia('(prefers-color-scheme: light)').matches;
@@ -89,10 +95,10 @@
           groups.set(t.group, og);
           sel.appendChild(og);
         }
-        const opt = document.createElement('option');
-        opt.value = t.id;
-        opt.textContent = t.name;
-        og.appendChild(opt);
+        const o = document.createElement('option');
+        o.value = t.id;
+        o.textContent = t.name;
+        og.appendChild(o);
       }
       sel.addEventListener('change', () => applyTheme(sel.value));
     }
@@ -101,21 +107,16 @@
     applyTheme(theme);
   }
 
-  let hidden = new Set();
-  try {
-    const saved = JSON.parse(store.get('webtop.hidden') || '[]');
-    if (Array.isArray(saved)) hidden = new Set(saved.filter((k) => k in PANEL_LABELS));
-  } catch (e) {}
-  const persistHidden = () => store.set('webtop.hidden', JSON.stringify([...hidden]));
+  /* ---------- formatting ---------- */
 
   const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
   const level = (p) => (p >= 90 ? 'crit' : p >= 70 ? 'warn' : 'ok');
   const fmtPct = (n) => (Number.isFinite(n) ? n.toFixed(1) + '%' : '—');
+  const num = (n) => Number(n) || 0;
 
   function fmtBytes(n) {
-    n = Number(n) || 0;
+    n = num(n);
     if (n < 1024) return Math.round(n) + ' B';
     const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
     let i = -1;
@@ -127,7 +128,7 @@
   }
   const fmtRate = (n) => fmtBytes(n) + '/s';
 
-  function fmtUptime(sec) {
+  function fmtDuration(sec) {
     sec = Math.max(0, Math.floor(sec));
     const d = Math.floor(sec / 86400);
     const h = Math.floor((sec % 86400) / 3600);
@@ -143,7 +144,7 @@
   }
 
   function drawSpark(canvas, series, colors, fixedMax) {
-    if (!canvas) return;
+    if (!canvas || canvas.closest('[hidden]')) return;
     const rect = canvas.getBoundingClientRect();
     const w = Math.floor(rect.width);
     const h = Math.floor(rect.height || 48);
@@ -175,32 +176,6 @@
     });
   }
 
-  function card(key, title, html) {
-    const sec = document.createElement('section');
-    sec.className = 'card';
-    sec.dataset.panel = key;
-    const head = document.createElement('div');
-    head.className = 'card-head';
-    const h2 = document.createElement('h2');
-    h2.textContent = title;
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'card-close';
-    close.setAttribute('aria-label', 'Hide ' + title + ' panel');
-    close.title = 'Hide panel';
-    close.textContent = '×';
-    close.addEventListener('click', () => {
-      hidden.add(key);
-      persistHidden();
-      buildCards(state.cfg && state.cfg.panels);
-    });
-    head.append(h2, close);
-    sec.appendChild(head);
-    sec.insertAdjacentHTML('beforeend', html);
-    grid.appendChild(sec);
-    return sec;
-  }
-
   const ring = (id) =>
     '<svg class="ring" viewBox="0 0 36 36">' +
     '<circle class="ring-bg" cx="18" cy="18" r="15.9155"/>' +
@@ -210,39 +185,838 @@
   function setRing(id, pct) {
     const c = $(id);
     if (!c) return;
-    const v = clamp(Number(pct) || 0, 0, 100);
+    const v = clamp(num(pct), 0, 100);
     c.setAttribute('stroke-dasharray', v.toFixed(1) + ' 100');
     c.setAttribute('class', 'ring-fg ' + level(v));
   }
 
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  // kv keeps one labelled row per id inside container, creating it on first
+  // use. A row tied to an option is hidden while that option is off; a row
+  // with an empty value is hidden too, so platform-specific fields vanish.
+  function kv(container, panel, id, label, value, optId) {
+    if (!container) return;
+    if (!container._rows) container._rows = new Map();
+    let row = container._rows.get(id);
+    if (!row) {
+      row = el('div', 'kvr');
+      row.append(el('span', '', label), el('b'));
+      if (optId) row.dataset.opt = optId;
+      container._rows.set(id, row);
+      container.appendChild(row);
+    }
+    const empty = value === '' || value === null || value === undefined;
+    row.lastChild.textContent = empty ? '' : value;
+    row.dataset.empty = empty ? '1' : '';
+    row.hidden = empty || (optId ? !opt(panel, optId) : false);
+  }
+
+  /* ---------- layout preferences (localStorage only) ---------- */
+
+  const COMMON_OPTS = [{ id: 'wide', label: 'Double width', def: false }];
+
+  let layout = { order: [], opts: {} };
+  try {
+    const saved = JSON.parse(store.get('webtop.layout') || '{}');
+    if (saved && typeof saved === 'object') {
+      if (Array.isArray(saved.order)) layout.order = saved.order.filter((k) => typeof k === 'string');
+      if (saved.opts && typeof saved.opts === 'object') layout.opts = saved.opts;
+    }
+  } catch (e) {}
+  const persistLayout = () => store.set('webtop.layout', JSON.stringify(layout));
+
+  let hidden = new Set();
+  try {
+    const saved = JSON.parse(store.get('webtop.hidden') || '[]');
+    if (Array.isArray(saved)) hidden = new Set(saved.filter((k) => typeof k === 'string'));
+  } catch (e) {}
+  const persistHidden = () => store.set('webtop.hidden', JSON.stringify([...hidden]));
+
+  function optDefs(key) {
+    return (PANELS[key].opts || []).concat(COMMON_OPTS);
+  }
+
+  function opt(key, id) {
+    const saved = layout.opts[key];
+    if (saved && Object.prototype.hasOwnProperty.call(saved, id)) return saved[id];
+    const def = optDefs(key).find((o) => o.id === id);
+    return def ? def.def : undefined;
+  }
+
+  function setOpt(key, id, value) {
+    if (!layout.opts[key] || typeof layout.opts[key] !== 'object') layout.opts[key] = {};
+    layout.opts[key][id] = value;
+    persistLayout();
+  }
+
+  function panelOrder() {
+    const known = Object.keys(PANELS);
+    const seen = new Set();
+    const out = [];
+    for (const k of layout.order) {
+      if (known.includes(k) && !seen.has(k)) {
+        out.push(k);
+        seen.add(k);
+      }
+    }
+    for (const k of known) if (!seen.has(k)) out.push(k);
+    return out;
+  }
+
+  // saveOrderFromDOM writes the visible cards' order back into the stored
+  // order, leaving hidden panels in the slots they already had.
+  function saveOrderFromDOM() {
+    const visible = [...grid.querySelectorAll('.card[data-panel]')].map((c) => c.dataset.panel);
+    const set = new Set(visible);
+    const order = panelOrder();
+    let j = 0;
+    layout.order = order.map((k) => (set.has(k) ? visible[j++] : k));
+    persistLayout();
+  }
+
+  /* ---------- panels ---------- */
+
+  const SENSOR_KINDS = [
+    ['temperature', 'Temperatures', true],
+    ['fan', 'Fans', true],
+    ['power', 'Power', true],
+    ['load', 'Loads', false],
+    ['clock', 'Clocks', false],
+    ['voltage', 'Voltages', false],
+    ['control', 'Fan control', false],
+    ['data', 'Data & throughput', false],
+    ['other', 'Everything else', false],
+  ];
+  const KNOWN_KINDS = new Set(['temperature', 'fan', 'power', 'load', 'clock', 'voltage', 'control', 'data', 'smalldata', 'throughput']);
+  const kindGroup = (k) => (k === 'smalldata' || k === 'throughput' ? 'data' : KNOWN_KINDS.has(k) ? k : 'other');
+
+  function fmtReading(r) {
+    const v = num(r.v);
+    let s;
+    switch (r.kind) {
+      case 'voltage': s = v.toFixed(3); break;
+      case 'fan': case 'clock': s = Math.round(v).toString(); break;
+      case 'temperature': case 'load': case 'control': case 'power': s = v.toFixed(1); break;
+      default: s = Math.abs(v) >= 100 ? Math.round(v).toString() : v.toFixed(2);
+    }
+    return r.unit ? s + ' ' + r.unit : s;
+  }
+
+  const PANELS = {
+    cpu: {
+      title: 'CPU',
+      opts: [
+        { id: 'spark', label: 'History graph', def: true },
+        { id: 'cores', label: 'Per-core bars', def: true },
+        { id: 'split', label: 'User / system split', def: true },
+        { id: 'model', label: 'CPU model', def: true },
+      ],
+      html:
+        '<div class="headline"><span id="cpuTotal" class="big">—</span><span class="unit">%</span>' +
+        '<span id="cpuSplit" class="split sub" data-opt="split"></span></div>' +
+        '<canvas id="cpuSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="cpuCores" class="cores" data-opt="cores"></div>' +
+        '<div id="cpuModel" class="sub ellipsis" data-opt="model"></div>' +
+        '<div id="cpuMeta" class="sub">—</div>',
+      data: (s) => s.cpu,
+      render(c) {
+        const total = num(c.total);
+        const t = $('cpuTotal');
+        t.textContent = total.toFixed(1);
+        t.className = 'big ' + level(total);
+        $('cpuSplit').textContent = 'user ' + num(c.user).toFixed(0) + '% · sys ' + num(c.system).toFixed(0) + '%' +
+          (num(c.irq) >= 1 ? ' · irq ' + num(c.irq).toFixed(0) + '%' : '');
+        drawSpark($('cpuSpark'), [state.hist.cpu], [cssVar('--accent')], 100);
+
+        const cores = $('cpuCores');
+        const list = c.per_core || [];
+        if (cores.children.length !== list.length) {
+          cores.replaceChildren();
+          for (let i = 0; i < list.length; i++) {
+            const d = el('div', 'core');
+            d.appendChild(document.createElement('i'));
+            cores.appendChild(d);
+          }
+        }
+        for (let i = 0; i < list.length; i++) {
+          const v = num(list[i]);
+          const cell = cores.children[i];
+          const fill = cell && cell.firstChild;
+          if (!fill) continue;
+          fill.style.height = clamp(v, 2, 100).toFixed(0) + '%';
+          fill.className = 'fill ' + level(v);
+          cell.title = 'core ' + i + ': ' + v.toFixed(0) + '%';
+        }
+        const model = $('cpuModel');
+        model.textContent = c.model || '';
+        model.title = c.model || '';
+        $('cpuMeta').textContent = (c.cores || list.length) + ' threads · ' + Math.round(num(c.mhz)) + ' MHz base';
+      },
+    },
+
+    memory: {
+      title: 'Memory',
+      opts: [
+        { id: 'spark', label: 'History graph', def: false },
+        { id: 'avail', label: 'Available', def: true },
+        { id: 'swap', label: 'Swap / page file', def: true },
+        { id: 'commit', label: 'Committed (Windows)', def: true },
+        { id: 'cache', label: 'Cache and buffers (Linux)', def: false },
+      ],
+      html:
+        '<div class="ringrow">' + ring('memRing') +
+        '<div><div id="memPct" class="big">—</div><div id="memMeta" class="sub">—</div></div></div>' +
+        '<canvas id="memSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="memKV" class="kvs"></div>',
+      data: (s) => s.mem,
+      render(m) {
+        setRing('memRing', m.used_pct);
+        $('memPct').textContent = Math.round(num(m.used_pct)) + '%';
+        $('memMeta').textContent = fmtBytes(m.used) + ' / ' + fmtBytes(m.total);
+        drawSpark($('memSpark'), [state.hist.mem], [cssVar('--accent-2')], 100);
+        const box = $('memKV');
+        kv(box, 'memory', 'avail', 'Available', fmtBytes(m.available), 'avail');
+        kv(box, 'memory', 'swap', 'Swap',
+          m.swap_total ? fmtBytes(m.swap_used) + ' / ' + fmtBytes(m.swap_total) + ' (' + Math.round(num(m.swap_pct)) + '%)' : '', 'swap');
+        kv(box, 'memory', 'commit', 'Committed',
+          m.commit_limit ? fmtBytes(m.commit_total) + ' / ' + fmtBytes(m.commit_limit) : '', 'commit');
+        kv(box, 'memory', 'cached', 'Cached', m.cached ? fmtBytes(m.cached) : '', 'cache');
+        kv(box, 'memory', 'buffers', 'Buffers', m.buffers ? fmtBytes(m.buffers) : '', 'cache');
+      },
+    },
+
+    disk: {
+      title: 'Disks',
+      opts: [
+        { id: 'spark', label: 'History graph', def: true },
+        { id: 'volumes', label: 'Volumes', def: true },
+        { id: 'volio', label: 'Per-volume activity', def: true },
+        { id: 'fstype', label: 'File system and size', def: false },
+        { id: 'totals', label: 'Totals since boot', def: false },
+      ],
+      html:
+        '<div class="rates"><span>read <b id="diskR">—</b></span><span>write <b id="diskW">—</b></span></div>' +
+        '<canvas id="diskSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="diskTotals" class="sub" data-opt="totals"></div>' +
+        '<div id="disks" class="vols" data-opt="volumes"></div>',
+      data: (s) => s.disk,
+      render(d) {
+        $('diskR').textContent = fmtRate(d.read_bps);
+        $('diskW').textContent = fmtRate(d.write_bps);
+        drawSpark($('diskSpark'), [state.hist.diskR, state.hist.diskW], [cssVar('--accent'), cssVar('--accent-2')]);
+        $('diskTotals').textContent = 'since boot: read ' + fmtBytes(d.read_total) + ' · written ' + fmtBytes(d.write_total);
+
+        const vols = $('disks');
+        vols.replaceChildren();
+        for (const v of d.volumes || []) {
+          const row = el('div', 'vol');
+          const top = el('div', 'vol-top');
+          const name = el('span', '', v.mount);
+          if (opt('disk', 'fstype') && v.fstype) name.appendChild(el('span', 'sub tag', v.fstype));
+          const free = el('span', 'sub',
+            fmtBytes(v.free) + ' free' + (opt('disk', 'fstype') ? ' of ' + fmtBytes(v.total) : ''));
+          top.append(name, free);
+          const bar = el('div', 'bar');
+          const fill = document.createElement('i');
+          const pct = num(v.used_pct);
+          fill.style.width = clamp(pct, 0, 100) + '%';
+          fill.className = level(pct);
+          bar.appendChild(fill);
+          row.append(top, bar);
+          if (opt('disk', 'volio') && v.has_io) {
+            row.appendChild(el('div', 'sub vol-io',
+              'r ' + fmtRate(v.read_bps) + ' · w ' + fmtRate(v.write_bps) + ' · active ' + Math.round(num(v.busy_pct)) + '%'));
+          }
+          vols.appendChild(row);
+        }
+      },
+    },
+
+    network: {
+      title: 'Network',
+      opts: [
+        { id: 'spark', label: 'History graphs', def: true },
+        { id: 'totals', label: 'Totals since boot', def: true },
+        { id: 'packets', label: 'Packets per second', def: false },
+        { id: 'errors', label: 'Errors and drops', def: false },
+        { id: 'addrs', label: 'Addresses and MTU', def: false },
+        { id: 'hideIdle', label: 'Hide idle adapters', def: false },
+      ],
+      html: '<div id="netList" class="netlist"><div class="sub" id="netEmpty">waiting for data…</div></div>',
+      data: (s) => s.net,
+      render(n) {
+        for (const i of n.interfaces || []) {
+          const row = ensureNetRow(i.name);
+          row.down.textContent = '↓ ' + fmtRate(i.rx_bps);
+          row.up.textContent = '↑ ' + fmtRate(i.tx_bps);
+          drawSpark(row.canvas, [row.rx, row.tx], [cssVar('--net-down'), cssVar('--net-up')]);
+          kv(row.kv, 'network', 'totals', 'Total', '↓ ' + fmtBytes(i.rx_total) + ' · ↑ ' + fmtBytes(i.tx_total), 'totals');
+          kv(row.kv, 'network', 'pps', 'Packets', '↓ ' + Math.round(num(i.rx_pps)) + '/s · ↑ ' + Math.round(num(i.tx_pps)) + '/s', 'packets');
+          kv(row.kv, 'network', 'err', 'Errors / drops', num(i.errors) + ' / ' + num(i.drops), 'errors');
+          kv(row.kv, 'network', 'addr', 'Addresses', (i.addrs || []).join(', '), 'addrs');
+          kv(row.kv, 'network', 'mtu', 'MTU', i.mtu ? String(i.mtu) : '', 'addrs');
+          const recent = row.rx.slice(-30).concat(row.tx.slice(-30));
+          row.wrap.hidden = opt('network', 'hideIdle') && recent.length >= 5 && recent.every((v) => v < 1);
+        }
+      },
+    },
+
+    gpu: {
+      title: 'GPU',
+      always: true,
+      opts: [
+        { id: 'spark', label: 'History graph', def: true },
+        { id: 'vram', label: 'VRAM', def: true },
+        { id: 'temp', label: 'Temperature', def: true },
+        { id: 'power', label: 'Power', def: true },
+        { id: 'fan', label: 'Fan', def: true },
+        { id: 'clocks', label: 'Clocks', def: true },
+        { id: 'memutil', label: 'Memory controller load', def: false },
+        { id: 'encdec', label: 'Video encoder / decoder', def: false },
+        { id: 'pstate', label: 'Performance state', def: false },
+        { id: 'pcie', label: 'PCIe link', def: false },
+        { id: 'driver', label: 'Driver version', def: false },
+      ],
+      html:
+        '<div class="ringrow">' + ring('gpuRing') +
+        '<div class="grow"><div id="gpuUtil" class="big">—</div><div id="gpuName" class="sub ellipsis">—</div></div></div>' +
+        '<canvas id="gpuSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="gpuKV" class="kvs"></div>',
+      data: (s) => s.gpu,
+      render(g) {
+        if (!g) {
+          $('gpuName').textContent = 'unavailable';
+          return;
+        }
+        setRing('gpuRing', g.util);
+        $('gpuUtil').textContent = Math.round(num(g.util)) + '%';
+        $('gpuName').textContent = g.name || 'GPU';
+        $('gpuName').title = g.name || '';
+        drawSpark($('gpuSpark'), [state.hist.gpu], [cssVar('--ok')], 100);
+        const box = $('gpuKV');
+        const mhz = (cur, max) => (cur || max ? Math.round(num(cur)) + (max ? ' / ' + Math.round(num(max)) : '') + ' MHz' : '');
+        kv(box, 'gpu', 'vram', 'VRAM',
+          g.vram_total_mb ? fmtBytes(g.vram_used_mb * 1048576) + ' / ' + fmtBytes(g.vram_total_mb * 1048576) : '', 'vram');
+        kv(box, 'gpu', 'temp', 'Temperature', g.temp_c ? Math.round(g.temp_c) + ' °C' : '', 'temp');
+        kv(box, 'gpu', 'power', 'Power',
+          g.power_w ? num(g.power_w).toFixed(0) + ' W' + (g.power_limit_w ? ' / ' + Math.round(g.power_limit_w) + ' W limit' : '') : '', 'power');
+        kv(box, 'gpu', 'fan', 'Fan', g.fan_pct ? Math.round(g.fan_pct) + '%' : '', 'fan');
+        kv(box, 'gpu', 'core', 'Core clock', mhz(g.core_mhz, g.max_core_mhz), 'clocks');
+        kv(box, 'gpu', 'mem', 'Memory clock', mhz(g.mem_mhz, g.max_mem_mhz), 'clocks');
+        kv(box, 'gpu', 'memutil', 'Memory controller', g.mem_util !== undefined ? Math.round(num(g.mem_util)) + '%' : '', 'memutil');
+        kv(box, 'gpu', 'encdec', 'Encoder / decoder',
+          g.enc_util !== undefined ? Math.round(num(g.enc_util)) + '% / ' + Math.round(num(g.dec_util)) + '%' : '', 'encdec');
+        kv(box, 'gpu', 'pstate', 'P-state', g.pstate || '', 'pstate');
+        kv(box, 'gpu', 'pcie', 'PCIe link', g.pcie_gen ? 'Gen ' + g.pcie_gen + ' x' + num(g.pcie_width) : '', 'pcie');
+        kv(box, 'gpu', 'driver', 'Driver', g.driver || '', 'driver');
+      },
+    },
+
+    system: {
+      title: 'System',
+      opts: [
+        { id: 'os', label: 'Operating system', def: true },
+        { id: 'kernel', label: 'Kernel and architecture', def: true },
+        { id: 'cpu', label: 'Processor', def: true },
+        { id: 'memory', label: 'Installed memory', def: true },
+        { id: 'boot', label: 'Boot time', def: true },
+        { id: 'procs', label: 'Process count', def: true },
+        { id: 'virt', label: 'Virtualisation', def: true },
+      ],
+      html: '<div id="sysKV" class="kvs"></div>',
+      data: (s) => s.system,
+      render(y) {
+        const box = $('sysKV');
+        const cores = (y.physical_cores ? y.physical_cores + ' cores · ' : '') + y.logical_cores + ' threads';
+        kv(box, 'system', 'os', 'OS', y.platform || y.os, 'os');
+        kv(box, 'system', 'kernel', 'Kernel', y.kernel, 'kernel');
+        kv(box, 'system', 'arch', 'Architecture', y.arch, 'kernel');
+        kv(box, 'system', 'cpu', 'Processor', y.cpu_model, 'cpu');
+        kv(box, 'system', 'cores', 'Cores', cores, 'cpu');
+        kv(box, 'system', 'base', 'Base clock', y.base_mhz ? y.base_mhz + ' MHz' : '', 'cpu');
+        kv(box, 'system', 'cache', 'Cache', y.cache_kb ? fmtBytes(y.cache_kb * 1024) : '', 'cpu');
+        kv(box, 'system', 'mem', 'Memory', y.mem_total ? fmtBytes(y.mem_total) : '', 'memory');
+        kv(box, 'system', 'boot', 'Booted', y.boot_time ? fmtHostDateTime(y.boot_time * 1000) : '', 'boot');
+        kv(box, 'system', 'procs', 'Processes', y.procs ? String(y.procs) : '', 'procs');
+        kv(box, 'system', 'virt', 'Virtualisation', y.virtualization || '', 'virt');
+      },
+    },
+
+    processes: {
+      title: 'Processes',
+      opts: [{ id: 'pid', label: 'Process ID column', def: false }],
+      html:
+        '<table class="table"><thead><tr><th>process</th><th data-opt="pid">pid</th><th>cpu</th><th>mem</th></tr></thead>' +
+        '<tbody id="procRows"><tr><td colspan="4" class="sub">warming up…</td></tr></tbody></table>',
+      data: (s) => s.procs,
+      render(list) {
+        const body = $('procRows');
+        body.replaceChildren();
+        if (!list || !list.length) {
+          const tr = el('tr');
+          const td = el('td', 'sub', 'warming up…');
+          td.colSpan = 4;
+          tr.appendChild(td);
+          body.appendChild(tr);
+          return;
+        }
+        const showPid = opt('processes', 'pid');
+        for (const p of list) {
+          const tr = el('tr');
+          const name = el('td', '', p.name);
+          name.title = 'pid ' + p.pid;
+          tr.appendChild(name);
+          if (showPid) tr.appendChild(el('td', 'sub', String(p.pid)));
+          const cpu = el('td', level(clamp(num(p.cpu), 0, 100)), fmtPct(p.cpu));
+          tr.append(cpu, el('td', '', fmtBytes(p.rss)));
+          body.appendChild(tr);
+        }
+      },
+    },
+
+    sensors: {
+      title: 'Sensors',
+      opts: SENSOR_KINDS.map(([id, label, def]) => ({ id: 'k_' + id, label, def }))
+        .concat([{ id: 'minmax', label: 'Min / max columns', def: false }]),
+      html: '<div id="sensorList" class="devices sub">unavailable — is LibreHardwareMonitor running?</div>',
+      data: (s) => s.sensors,
+      render(s) {
+        const box = $('sensorList');
+        box.replaceChildren();
+        let devices = s.hardware;
+        if (!devices || !devices.length) {
+          // Older servers only send the summary lists.
+          const readings = (s.temps || []).map((t) => ({ label: t.label, kind: 'temperature', v: t.c, unit: '°C' }))
+            .concat((s.fans || []).map((f) => ({ label: f.label, kind: 'fan', v: f.rpm, unit: 'RPM' })));
+          devices = readings.length ? [{ name: 'Sensors', readings }] : [];
+        }
+        const minmax = opt('sensors', 'minmax');
+        let shown = 0;
+        for (const d of devices) {
+          const rows = (d.readings || []).filter((r) => opt('sensors', 'k_' + kindGroup(r.kind)));
+          if (!rows.length) continue;
+          const block = el('div', 'device');
+          block.appendChild(el('h3', '', d.name));
+          for (const r of rows) {
+            const row = el('div', 'sensor');
+            const label = el('span', 'ellipsis', r.label);
+            label.title = r.label + ' (' + r.kind + ')';
+            const value = el('b', '', fmtReading(r));
+            row.append(label);
+            if (minmax) {
+              row.appendChild(el('span', 'mm', fmtReading({ ...r, v: r.min }) + ' – ' + fmtReading({ ...r, v: r.max })));
+            }
+            row.appendChild(value);
+            block.appendChild(row);
+          }
+          box.appendChild(block);
+          shown++;
+        }
+        box.className = shown ? 'devices' : 'devices sub';
+        if (!shown) {
+          box.textContent = devices.length
+            ? 'no sensors of the selected kinds — pick more in ⚙'
+            : 'unavailable — is LibreHardwareMonitor running?';
+        }
+      },
+    },
+
+    battery: {
+      title: 'Battery',
+      always: true,
+      opts: [{ id: 'remaining', label: 'Time remaining', def: true }],
+      html:
+        '<div class="ringrow">' + ring('battRing') +
+        '<div><div id="battPct" class="big">—</div><div id="battState" class="sub">—</div>' +
+        '<div id="battLeft" class="sub" data-opt="remaining"></div></div></div>',
+      data: (s) => s.battery,
+      render(b) {
+        if (!b) {
+          setRing('battRing', 0);
+          $('battPct').textContent = '—';
+          $('battState').textContent = 'no battery';
+          $('battLeft').textContent = '';
+          return;
+        }
+        setRing('battRing', b.pct);
+        $('battPct').textContent = b.pct + '%';
+        $('battState').textContent = b.state + (b.ac ? ' · AC' : '');
+        $('battLeft').textContent = b.remaining_s ? fmtDuration(b.remaining_s) + ' remaining' : '';
+      },
+    },
+
+    clock: {
+      title: 'Clock',
+      opts: [
+        {
+          id: 'source', label: 'Time from', type: 'select', def: 'host',
+          choices: [['host', 'Monitored host'], ['browser', 'This device']],
+        },
+        { id: 'h24', label: '24-hour clock', def: true },
+        { id: 'seconds', label: 'Seconds', def: true },
+        { id: 'date', label: 'Date', def: true },
+        { id: 'zone', label: 'Time zone', def: true },
+        { id: 'uptime', label: 'Host uptime', def: true },
+        { id: 'skew', label: 'Clock difference from this device', def: false },
+      ],
+      html:
+        '<div id="clockBig" class="big clock">—</div>' +
+        '<div id="clockDate" class="sub" data-opt="date">—</div>' +
+        '<div id="clockZone" class="sub" data-opt="zone"></div>' +
+        '<div id="clockUp" class="sub" data-opt="uptime"></div>' +
+        '<div id="clockSkew" class="sub" data-opt="skew"></div>',
+      render() {}, // driven by tickClock every second
+    },
+  };
+
+  const DEFAULT_ORDER = ['cpu', 'memory', 'disk', 'network', 'gpu', 'processes', 'sensors', 'battery', 'clock', 'system'];
+  if (!layout.order.length) layout.order = DEFAULT_ORDER.slice();
+
+  /* ---------- host clock ---------- */
+
+  const browserZone = () => {
+    try {
+      const part = new Intl.DateTimeFormat([], { timeZoneName: 'short' }).formatToParts(new Date())
+        .find((p) => p.type === 'timeZoneName');
+      return part ? part.value : '';
+    } catch (e) {
+      return '';
+    }
+  };
+
+  // clockNow returns the instant to show and the zone to format it in. Host
+  // time is the browser clock corrected by the measured skew, then shifted by
+  // the host's UTC offset and formatted as UTC, so it is right even when this
+  // device sits in a different zone.
+  function clockNow() {
+    const hc = state.hostClock;
+    if (opt('clock', 'source') === 'host' && hc) {
+      return { date: new Date(Date.now() + hc.skew + hc.offset * 1000), tz: 'UTC', label: hc.tz, host: true };
+    }
+    return { date: new Date(), tz: undefined, label: browserZone(), host: false };
+  }
+
+  function fmtHostDateTime(ms) {
+    const hc = state.hostClock;
+    const useHost = hc && opt('clock', 'source') === 'host';
+    const d = new Date(ms + (useHost ? hc.offset * 1000 : 0));
+    return d.toLocaleString([], {
+      day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+      hourCycle: opt('clock', 'h24') ? 'h23' : 'h12', timeZone: useHost ? 'UTC' : undefined,
+    }) + (useHost ? ' ' + hc.tz : '');
+  }
+
+  function fmtClock(c, seconds) {
+    return c.date.toLocaleTimeString([], {
+      hour: '2-digit', minute: '2-digit', second: seconds ? '2-digit' : undefined,
+      hourCycle: opt('clock', 'h24') ? 'h23' : 'h12', timeZone: c.tz,
+    });
+  }
+
+  function noteHostClock(h, live) {
+    if (!Number.isFinite(h.time_ms) || !Number.isFinite(h.tz_offset_s)) return;
+    // Replayed history in hello is old, so only live ticks measure skew.
+    if (live) {
+      state.skews.push(h.time_ms - Date.now());
+      if (state.skews.length > 10) state.skews.shift();
+    }
+    state.hostClock = {
+      skew: state.skews.length ? Math.max(...state.skews) : 0,
+      offset: h.tz_offset_s,
+      tz: h.tz || '',
+    };
+  }
+
+  function uptimeText() {
+    if (!state.uptime) return '';
+    const sec = state.uptime.seconds + (Date.now() - state.uptime.at) / 1000;
+    return 'up ' + fmtDuration(sec);
+  }
+
+  function tickClock() {
+    const c = clockNow();
+    const clock = $('clock');
+    if (clock) {
+      clock.textContent = fmtClock(c, true) + (c.host && c.label ? ' ' + c.label : '');
+      clock.title = c.host ? 'host time' : 'this device\'s time';
+    }
+    if (state.built.has('clock')) {
+      $('clockBig').textContent = fmtClock(c, opt('clock', 'seconds'));
+      $('clockDate').textContent = c.date.toLocaleDateString([], {
+        weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: c.tz,
+      });
+      const wantHost = opt('clock', 'source') === 'host';
+      $('clockZone').textContent = (c.label || 'local') +
+        (c.host ? ' · host time' : wantHost ? ' · this device (host time not reported)' : ' · this device');
+      $('clockUp').textContent = uptimeText();
+      const skew = $('clockSkew');
+      if (state.hostClock && state.skews.length) {
+        const s = state.hostClock.skew / 1000;
+        skew.textContent = Math.abs(s) < 1
+          ? 'host clock matches this device'
+          : 'host clock is ' + Math.abs(s).toFixed(1) + ' s ' + (s > 0 ? 'ahead of' : 'behind') + ' this device';
+      } else {
+        skew.textContent = 'measuring clock difference…';
+      }
+    }
+    const headerUp = $('uptime');
+    if (headerUp) headerUp.textContent = uptimeText();
+    if (!state.paused && state.es && state.lastTick && Date.now() - state.lastTick > (state.cfg ? state.cfg.interval_ms : 1000) * 3) {
+      setState('stale');
+    }
+  }
+
+  /* ---------- cards, settings menu, drag ---------- */
+
+  let openMenu = null;
+
+  function closeMenu() {
+    if (!openMenu) return;
+    openMenu.menu.remove();
+    openMenu.sec.classList.remove('menu-open');
+    openMenu.btn.setAttribute('aria-expanded', 'false');
+    openMenu = null;
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    if (openMenu && !openMenu.menu.contains(e.target) && !openMenu.btn.contains(e.target)) closeMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && openMenu) {
+      const btn = openMenu.btn;
+      closeMenu();
+      btn.focus();
+    }
+  });
+
+  function applyOpts(sec, key) {
+    sec.classList.toggle('wide', !!opt(key, 'wide'));
+    for (const node of sec.querySelectorAll('[data-opt]')) {
+      node.hidden = node.dataset.empty === '1' || !opt(key, node.dataset.opt);
+    }
+  }
+
+  function rerender(key) {
+    const sec = grid.querySelector('.card[data-panel="' + key + '"]');
+    if (sec) applyOpts(sec, key);
+    if (key === 'clock') {
+      // Clock options change how every timestamp is shown.
+      if (state.built.has('system') && state.last.system) PANELS.system.render(state.last.system);
+      tickClock();
+      return;
+    }
+    const p = PANELS[key];
+    if (state.last[key] !== undefined || p.always) p.render(state.last[key]);
+  }
+
+  function moveCard(sec, dir) {
+    const cards = [...grid.querySelectorAll('.card[data-panel]')];
+    const i = cards.indexOf(sec);
+    const j = i + dir;
+    if (j < 0 || j >= cards.length) return;
+    if (dir < 0) grid.insertBefore(sec, cards[j]);
+    else cards[j].after(sec);
+    saveOrderFromDOM();
+  }
+
+  function toggleMenu(sec, key, btn) {
+    if (openMenu && openMenu.sec === sec) {
+      closeMenu();
+      return;
+    }
+    closeMenu();
+    const menu = el('div', 'card-menu');
+    menu.setAttribute('role', 'dialog');
+    menu.setAttribute('aria-label', PANELS[key].title + ' settings');
+    menu.appendChild(el('div', 'menu-title', PANELS[key].title + ' settings'));
+
+    for (const o of optDefs(key)) {
+      if (o.type === 'select') {
+        const label = el('label', 'menu-row');
+        label.appendChild(el('span', '', o.label));
+        const sel = el('select', 'theme-select');
+        for (const [v, text] of o.choices) {
+          const op = el('option', '', text);
+          op.value = v;
+          sel.appendChild(op);
+        }
+        sel.value = opt(key, o.id);
+        sel.addEventListener('change', () => {
+          setOpt(key, o.id, sel.value);
+          rerender(key);
+        });
+        label.appendChild(sel);
+        menu.appendChild(label);
+        continue;
+      }
+      const label = el('label', 'menu-check');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = !!opt(key, o.id);
+      box.addEventListener('change', () => {
+        setOpt(key, o.id, box.checked);
+        rerender(key);
+      });
+      label.append(box, el('span', '', o.label));
+      menu.appendChild(label);
+    }
+
+    const actions = el('div', 'menu-actions');
+    const mk = (text, title, fn) => {
+      const b = el('button', 'add-chip', text);
+      b.type = 'button';
+      b.title = title;
+      b.addEventListener('click', fn);
+      actions.appendChild(b);
+      return b;
+    };
+    mk('←', 'Move earlier', () => moveCard(sec, -1));
+    mk('→', 'Move later', () => moveCard(sec, 1));
+    mk('Defaults', 'Reset this panel\'s settings', () => {
+      delete layout.opts[key];
+      persistLayout();
+      closeMenu();
+      rerender(key);
+    });
+    mk('Hide', 'Hide this panel', () => {
+      closeMenu();
+      hidePanel(key);
+    });
+    menu.appendChild(actions);
+
+    sec.appendChild(menu);
+    sec.classList.add('menu-open');
+    btn.setAttribute('aria-expanded', 'true');
+    openMenu = { sec, menu, btn };
+    const first = menu.querySelector('input,select');
+    if (first) first.focus();
+  }
+
+  function hidePanel(key) {
+    hidden.add(key);
+    persistHidden();
+    buildCards(state.cfg && state.cfg.panels);
+  }
+
+  // enableDrag lets a card be picked up by its header and dropped elsewhere
+  // in the grid. Pointer events cover mouse, pen and touch alike.
+  function enableDrag(sec, head) {
+    head.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('button,select,input')) return;
+      const start = sec.getBoundingClientRect();
+      const grabX = e.clientX - start.left;
+      const grabY = e.clientY - start.top;
+      const sx = e.clientX;
+      const sy = e.clientY;
+      let dragging = false;
+      let lastTarget = null;
+      try { head.setPointerCapture(e.pointerId); } catch (err) {}
+
+      const place = (x, y) => {
+        sec.style.transform = '';
+        const r = sec.getBoundingClientRect();
+        sec.style.transform = 'translate(' + (x - grabX - r.left) + 'px,' + (y - grabY - r.top) + 'px)';
+      };
+
+      const move = (ev) => {
+        if (!dragging) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+          dragging = true;
+          closeMenu();
+          sec.classList.add('dragging');
+          document.body.classList.add('is-dragging');
+        }
+        ev.preventDefault();
+        if (ev.clientY < 70) window.scrollBy(0, -14);
+        else if (ev.clientY > window.innerHeight - 50) window.scrollBy(0, 14);
+        // The dragged card floats under the pointer, so look past it.
+        const target = document.elementsFromPoint(ev.clientX, ev.clientY)
+          .map((n) => n.closest('.card[data-panel]'))
+          .find((c) => c && c !== sec) || null;
+        if (target && target !== sec && target !== lastTarget) {
+          const cards = [...grid.querySelectorAll('.card[data-panel]')];
+          if (cards.indexOf(target) > cards.indexOf(sec)) target.after(sec);
+          else grid.insertBefore(sec, target);
+        }
+        lastTarget = target;
+        place(ev.clientX, ev.clientY);
+      };
+
+      const end = () => {
+        head.removeEventListener('pointermove', move);
+        head.removeEventListener('pointerup', end);
+        head.removeEventListener('pointercancel', end);
+        if (!dragging) return;
+        sec.classList.remove('dragging');
+        document.body.classList.remove('is-dragging');
+        sec.style.transform = '';
+        saveOrderFromDOM();
+        // Canvases may have changed width.
+        for (const k of state.built) rerender(k);
+      };
+
+      head.addEventListener('pointermove', move);
+      head.addEventListener('pointerup', end);
+      head.addEventListener('pointercancel', end);
+    });
+  }
+
+  function card(key) {
+    const p = PANELS[key];
+    const sec = el('section', 'card');
+    sec.dataset.panel = key;
+    const head = el('div', 'card-head');
+    head.title = 'Drag to move';
+    const h2 = el('h2', '', p.title);
+    const tools = el('div', 'card-tools');
+
+    const cog = el('button', 'card-btn', '⚙');
+    cog.type = 'button';
+    cog.title = 'Panel settings';
+    cog.setAttribute('aria-label', p.title + ' settings');
+    cog.setAttribute('aria-haspopup', 'dialog');
+    cog.setAttribute('aria-expanded', 'false');
+    cog.addEventListener('click', () => toggleMenu(sec, key, cog));
+
+    const close = el('button', 'card-btn card-close', '×');
+    close.type = 'button';
+    close.title = 'Hide panel';
+    close.setAttribute('aria-label', 'Hide ' + p.title + ' panel');
+    close.addEventListener('click', () => hidePanel(key));
+
+    tools.append(cog, close);
+    head.append(h2, tools);
+    sec.appendChild(head);
+    sec.insertAdjacentHTML('beforeend', p.html);
+    grid.appendChild(sec);
+    enableDrag(sec, head);
+    applyOpts(sec, key);
+    return sec;
+  }
+
   function addPanelCard(p) {
-    const sec = document.createElement('section');
-    sec.className = 'card add';
-    const toggle = document.createElement('button');
+    const sec = el('section', 'card add');
+    const toggle = el('button', 'add-toggle', '+');
     toggle.type = 'button';
-    toggle.className = 'add-toggle';
     toggle.setAttribute('aria-expanded', 'false');
     toggle.setAttribute('aria-label', 'Add a panel');
-    toggle.textContent = '+';
-    const hint = document.createElement('div');
-    hint.className = 'add-hint sub';
-    hint.textContent = 'add panel';
-    const chooser = document.createElement('div');
-    chooser.className = 'add-chooser';
+    const hint = el('div', 'add-hint sub', 'add panel');
+    const chooser = el('div', 'add-chooser');
     chooser.hidden = true;
 
-    const avail = Object.keys(PANEL_LABELS).filter((k) => p[k] && hidden.has(k));
+    const avail = panelOrder().filter((k) => p[k] && hidden.has(k));
     if (!avail.length) {
-      const empty = document.createElement('div');
-      empty.className = 'sub';
-      empty.textContent = 'all panels are shown';
-      chooser.appendChild(empty);
+      chooser.appendChild(el('div', 'sub', 'all panels are shown'));
     } else {
       for (const k of avail) {
-        const chip = document.createElement('button');
+        const chip = el('button', 'add-chip', '+ ' + PANELS[k].title);
         chip.type = 'button';
-        chip.className = 'add-chip';
-        chip.textContent = '+ ' + PANEL_LABELS[k];
         chip.addEventListener('click', () => {
           hidden.delete(k);
           persistHidden();
@@ -251,6 +1025,18 @@
         chooser.appendChild(chip);
       }
     }
+    const reset = el('button', 'add-chip reset', 'reset layout');
+    reset.type = 'button';
+    reset.title = 'Restore default order, settings and visible panels';
+    reset.addEventListener('click', () => {
+      if (!window.confirm('Reset panel order, settings and hidden panels to the defaults?')) return;
+      layout = { order: DEFAULT_ORDER.slice(), opts: {} };
+      hidden = new Set();
+      store.del('webtop.layout');
+      persistHidden();
+      buildCards(state.cfg && state.cfg.panels);
+    });
+    chooser.appendChild(reset);
 
     toggle.addEventListener('click', () => {
       chooser.hidden = !chooser.hidden;
@@ -263,286 +1049,67 @@
 
   function buildCards(p) {
     p = p || {};
+    closeMenu();
     grid.replaceChildren();
-    state.refs = {};
+    state.built.clear();
     state.netRows.clear();
-
-    if (p.cpu && !hidden.has('cpu')) {
-      card('cpu', 'CPU',
-        '<div class="headline"><span id="cpuTotal" class="big">—</span><span class="unit">%</span></div>' +
-        '<canvas id="cpuSpark" class="spark"></canvas>' +
-        '<div id="cpuCores" class="cores"></div>' +
-        '<div id="cpuMeta" class="sub">—</div>');
-      state.refs.cpu = true;
+    for (const key of panelOrder()) {
+      if (!p[key] || hidden.has(key)) continue;
+      card(key);
+      state.built.add(key);
     }
-    if (p.memory && !hidden.has('memory')) {
-      card('memory', 'Memory',
-        '<div class="ringrow">' + ring('memRing') +
-        '<div><div id="memPct" class="big">—</div><div id="memMeta" class="sub">—</div></div></div>');
-      state.refs.mem = true;
-    }
-    if (p.disk && !hidden.has('disk')) {
-      card('disk', 'Disks',
-        '<div class="rates"><span>read <b id="diskR">—</b></span><span>write <b id="diskW">—</b></span></div>' +
-        '<canvas id="diskSpark" class="spark"></canvas>' +
-        '<div id="disks" class="vols"></div>');
-      state.refs.disk = true;
-    }
-    if (p.network && !hidden.has('network')) {
-      card('network', 'Network', '<div id="netList" class="netlist"><div class="sub" id="netEmpty">waiting for data…</div></div>');
-      state.refs.net = true;
-    }
-    if (p.gpu && !hidden.has('gpu')) {
-      card('gpu', 'GPU',
-        '<div class="ringrow">' + ring('gpuRing') +
-        '<div><div id="gpuUtil" class="big">—</div><div id="gpuName" class="sub">—</div></div></div>' +
-        '<canvas id="gpuSpark" class="spark"></canvas>' +
-        '<div id="gpuMeta" class="kv">—</div>');
-      state.refs.gpu = true;
-    }
-    if (p.processes && !hidden.has('processes')) {
-      card('processes', 'Processes',
-        '<table class="table"><thead><tr><th>process</th><th>cpu</th><th>mem</th></tr></thead>' +
-        '<tbody id="procRows"><tr><td colspan="3" class="sub">warming up…</td></tr></tbody></table>');
-      state.refs.procs = true;
-    }
-    if (p.sensors && !hidden.has('sensors')) {
-      card('sensors', 'Sensors',
-        '<div class="two"><div><h3>temperatures</h3><div id="sensorTemps" class="list sub">unavailable</div></div>' +
-        '<div><h3>fans</h3><div id="sensorFans" class="list sub">unavailable</div></div></div>');
-      state.refs.sensors = true;
-    }
-    if (p.battery && !hidden.has('battery')) {
-      card('battery', 'Battery',
-        '<div class="ringrow">' + ring('battRing') +
-        '<div><div id="battPct" class="big">—</div><div id="battState" class="sub">—</div></div></div>');
-      state.refs.battery = true;
-    }
-    if (p.clock && !hidden.has('clock')) {
-      card('clock', 'Clock',
-        '<div id="clockBig" class="big clock">—</div>' +
-        '<div id="clockDate" class="sub">—</div>' +
-        '<div id="clockUp" class="sub"></div>');
-      state.refs.clock = true;
-    }
-
     addPanelCard(p);
-  }
-
-  function renderCPU(c) {
-    push(state.hist.cpu, c.total);
-    const total = Number(c.total) || 0;
-    const el = $('cpuTotal');
-    el.textContent = total.toFixed(1);
-    el.className = 'big ' + level(total);
-    drawSpark($('cpuSpark'), [state.hist.cpu], [cssVar('--accent')], 100);
-
-    const cores = $('cpuCores');
-    const list = c.per_core || [];
-    if (cores.children.length !== list.length) {
-      cores.replaceChildren();
-      for (let i = 0; i < list.length; i++) {
-        const d = document.createElement('div');
-        d.className = 'core';
-        d.appendChild(document.createElement('i'));
-        cores.appendChild(d);
-      }
+    for (const k of state.built) {
+      if (state.last[k] !== undefined) PANELS[k].render(state.last[k]);
     }
-    for (let i = 0; i < list.length; i++) {
-      const v = Number(list[i]) || 0;
-      const cell = cores.children[i];
-      const fill = cell && cell.firstChild;
-      if (!fill) continue;
-      fill.style.height = clamp(v, 2, 100).toFixed(0) + '%';
-      fill.className = 'fill ' + level(v);
-      cell.title = 'core ' + i + ': ' + v.toFixed(0) + '%';
-    }
-    $('cpuMeta').textContent = (c.cores || list.length) + ' cores · ' + Math.round(c.mhz || 0) + ' MHz';
-  }
-
-  function renderMem(m) {
-    push(state.hist.mem, m.used_pct);
-    setRing('memRing', m.used_pct);
-    $('memPct').textContent = Math.round(m.used_pct || 0) + '%';
-    $('memMeta').textContent = fmtBytes(m.used) + ' / ' + fmtBytes(m.total) + ' · swap ' + fmtBytes(m.swap_used);
-  }
-
-  function renderDisk(d) {
-    push(state.hist.diskR, d.read_bps);
-    push(state.hist.diskW, d.write_bps);
-    $('diskR').textContent = fmtRate(d.read_bps);
-    $('diskW').textContent = fmtRate(d.write_bps);
-    drawSpark($('diskSpark'), [state.hist.diskR, state.hist.diskW], [cssVar('--accent'), cssVar('--accent-2')]);
-
-    const vols = $('disks');
-    vols.replaceChildren();
-    for (const v of d.volumes || []) {
-      const row = document.createElement('div');
-      row.className = 'vol';
-      const top = document.createElement('div');
-      top.className = 'vol-top';
-      const name = document.createElement('span');
-      name.textContent = v.mount;
-      const free = document.createElement('span');
-      free.className = 'sub';
-      free.textContent = fmtBytes(v.free) + ' free';
-      top.append(name, free);
-      const bar = document.createElement('div');
-      bar.className = 'bar';
-      const fill = document.createElement('i');
-      const pct = Number(v.used_pct) || 0;
-      fill.style.width = clamp(pct, 0, 100) + '%';
-      fill.className = level(pct);
-      bar.appendChild(fill);
-      row.append(top, bar);
-      vols.appendChild(row);
-    }
+    tickClock();
   }
 
   function ensureNetRow(name) {
     let row = state.netRows.get(name);
     if (row) return row;
-    const wrap = document.createElement('div');
-    wrap.className = 'net-row';
-    const label = document.createElement('div');
-    label.className = 'net-name';
-    label.textContent = name;
+    const wrap = el('div', 'net-row');
+    const label = el('div', 'net-name', name);
     label.title = name;
-    const rates = document.createElement('div');
-    rates.className = 'net-rates';
-    const down = document.createElement('span');
-    down.className = 'down';
-    down.textContent = '↓ —';
-    const up = document.createElement('span');
-    up.className = 'up';
-    up.textContent = '↑ —';
+    const rates = el('div', 'net-rates');
+    const down = el('span', 'down', '↓ —');
+    const up = el('span', 'up', '↑ —');
     rates.append(down, up);
-    const canvas = document.createElement('canvas');
-    canvas.className = 'spark net-spark';
-    wrap.append(label, rates, canvas);
+    const canvas = el('canvas', 'spark net-spark');
+    canvas.dataset.opt = 'spark';
+    canvas.hidden = !opt('network', 'spark');
+    const box = el('div', 'kvs net-kv');
+    wrap.append(label, rates, canvas, box);
     const empty = $('netEmpty');
     if (empty) empty.hidden = true;
     $('netList').appendChild(wrap);
-    row = { rx: [], tx: [], down, up, canvas };
+    row = { rx: [], tx: [], down, up, canvas, kv: box, wrap };
     state.netRows.set(name, row);
     return row;
   }
 
-  function renderNet(n) {
-    for (const i of n.interfaces || []) {
-      const row = ensureNetRow(i.name);
-      push(row.rx, i.rx_bps);
-      push(row.tx, i.tx_bps);
-      row.down.textContent = '↓ ' + fmtRate(i.rx_bps);
-      row.up.textContent = '↑ ' + fmtRate(i.tx_bps);
-      drawSpark(row.canvas, [row.rx, row.tx], [cssVar('--net-down'), cssVar('--net-up')]);
-    }
-  }
+  /* ---------- samples ---------- */
 
-  function renderGPU(g) {
-    if (!g) {
-      $('gpuName').textContent = 'unavailable';
-      return;
+  // History is kept whether or not the panel is visible, so showing a panel
+  // later (or toggling its graph on) has data to draw straight away.
+  function record(s) {
+    if (s.cpu) push(state.hist.cpu, s.cpu.total);
+    if (s.mem) push(state.hist.mem, s.mem.used_pct);
+    if (s.disk) {
+      push(state.hist.diskR, s.disk.read_bps);
+      push(state.hist.diskW, s.disk.write_bps);
     }
-    push(state.hist.gpu, g.util);
-    setRing('gpuRing', g.util);
-    $('gpuUtil').textContent = Math.round(g.util || 0) + '%';
-    $('gpuName').textContent = g.name || 'GPU';
-    drawSpark($('gpuSpark'), [state.hist.gpu], [cssVar('--ok')], 100);
-    const vram = g.vram_total_mb
-      ? 'VRAM ' + fmtBytes(g.vram_used_mb * 1048576) + ' / ' + fmtBytes(g.vram_total_mb * 1048576)
-      : '';
-    $('gpuMeta').textContent = [
-      vram,
-      Math.round(g.temp_c || 0) + ' °C',
-      Math.round(g.power_w || 0) + ' W',
-      'fan ' + Math.round(g.fan_pct || 0) + '%',
-      Math.round(g.core_mhz || 0) + '/' + Math.round(g.mem_mhz || 0) + ' MHz',
-    ].filter(Boolean).join(' · ');
-  }
-
-  function renderProcs(list) {
-    const body = $('procRows');
-    body.replaceChildren();
-    if (!list || !list.length) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 3;
-      td.className = 'sub';
-      td.textContent = 'warming up…';
-      tr.appendChild(td);
-      body.appendChild(tr);
-      return;
-    }
-    for (const p of list) {
-      const tr = document.createElement('tr');
-      const name = document.createElement('td');
-      name.textContent = p.name;
-      name.title = 'pid ' + p.pid;
-      const cpu = document.createElement('td');
-      cpu.textContent = fmtPct(p.cpu);
-      cpu.className = level(clamp(p.cpu || 0, 0, 100));
-      const mem = document.createElement('td');
-      mem.textContent = fmtBytes(p.rss);
-      tr.append(name, cpu, mem);
-      body.appendChild(tr);
-    }
-  }
-
-  function renderSensors(s) {
-    const temps = $('sensorTemps');
-    const fans = $('sensorFans');
-    temps.replaceChildren();
-    fans.replaceChildren();
-    const tlist = (s && s.temps) || [];
-    const flist = (s && s.fans) || [];
-    if (!tlist.length) {
-      temps.className = 'list sub';
-      temps.textContent = 'unavailable';
-    } else {
-      temps.className = 'list';
-      for (const t of tlist) {
-        const row = document.createElement('div');
-        row.className = 'sensor';
-        const label = document.createElement('span');
-        label.textContent = t.label;
-        const value = document.createElement('b');
-        value.textContent = Math.round(t.c) + ' °C';
-        row.append(label, value);
-        temps.appendChild(row);
-      }
-    }
-    if (!flist.length) {
-      fans.className = 'list sub';
-      fans.textContent = 'unavailable';
-    } else {
-      fans.className = 'list';
-      for (const f of flist) {
-        const row = document.createElement('div');
-        row.className = 'sensor';
-        const label = document.createElement('span');
-        label.textContent = f.label;
-        const value = document.createElement('b');
-        value.textContent = Math.round(f.rpm) + ' RPM';
-        row.append(label, value);
-        fans.appendChild(row);
+    if (s.gpu) push(state.hist.gpu, s.gpu.util);
+    if (s.net && state.built.has('network')) {
+      for (const i of s.net.interfaces || []) {
+        const row = ensureNetRow(i.name);
+        push(row.rx, i.rx_bps);
+        push(row.tx, i.tx_bps);
       }
     }
   }
 
-  function renderBattery(b) {
-    if (!b) {
-      setRing('battRing', 0);
-      $('battPct').textContent = '—';
-      $('battState').textContent = 'no battery';
-      return;
-    }
-    setRing('battRing', b.pct);
-    $('battPct').textContent = b.pct + '%';
-    $('battState').textContent = b.state + (b.ac ? ' · AC' : '');
-  }
-
-  function applySample(s) {
+  function applySample(s, live) {
     if (!s) return;
     if (s.host) {
       const host = $('host');
@@ -553,15 +1120,17 @@
       if (Number.isFinite(s.host.uptime_s)) {
         state.uptime = { seconds: s.host.uptime_s, at: Date.now() };
       }
+      noteHostClock(s.host, live);
     }
-    if (s.cpu && state.refs.cpu) renderCPU(s.cpu);
-    if (s.mem && state.refs.mem) renderMem(s.mem);
-    if (s.disk && state.refs.disk) renderDisk(s.disk);
-    if (s.net && state.refs.net) renderNet(s.net);
-    if (state.refs.gpu) renderGPU(s.gpu);
-    if (s.procs && state.refs.procs) renderProcs(s.procs);
-    if (s.sensors && state.refs.sensors) renderSensors(s.sensors);
-    if (state.refs.battery) renderBattery(s.battery);
+    record(s);
+    for (const key of Object.keys(PANELS)) {
+      const p = PANELS[key];
+      if (!p.data) continue;
+      const d = p.data(s);
+      if (d === undefined && !p.always) continue;
+      state.last[key] = d;
+      if (state.built.has(key)) p.render(d);
+    }
     state.lastTick = Date.now();
     setState('live');
   }
@@ -577,47 +1146,21 @@
     badge.className = cls;
   }
 
-  function uptimeText() {
-    if (!state.uptime) return '';
-    const sec = state.uptime.seconds + (Date.now() - state.uptime.at) / 1000;
-    return 'up ' + fmtUptime(sec);
-  }
-
-  function tickClock() {
-    const now = new Date();
-    const clock = $('clock');
-    if (clock) clock.textContent = now.toLocaleTimeString();
-    if (state.refs.clock) {
-      const big = $('clockBig');
-      if (big) big.textContent = now.toLocaleTimeString([], { hour12: false });
-      const date = $('clockDate');
-      if (date) {
-        date.textContent = now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-      }
-      const up = $('clockUp');
-      if (up) up.textContent = uptimeText();
-    }
-    const headerUp = $('uptime');
-    if (headerUp) headerUp.textContent = uptimeText();
-    if (!state.paused && state.es && state.lastTick && Date.now() - state.lastTick > (state.cfg ? state.cfg.interval_ms : 1000) * 3) {
-      setState('stale');
-    }
-  }
-
   function connect() {
     if (state.es) state.es.close();
     const es = new EventSource('/events');
     state.es = es;
+    state.skews = [];
     setState('connecting');
 
     es.addEventListener('hello', (ev) => {
       const msg = JSON.parse(ev.data);
-      (msg.samples || []).forEach(applySample);
+      (msg.samples || []).forEach((s) => applySample(s, false));
       setState('live');
     });
     es.addEventListener('tick', (ev) => {
       const msg = JSON.parse(ev.data);
-      if (msg.sample) applySample(msg.sample);
+      if (msg.sample) applySample(msg.sample, true);
     });
     es.onerror = () => {
       if (state.paused) return;
