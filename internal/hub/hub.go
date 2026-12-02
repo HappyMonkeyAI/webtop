@@ -161,7 +161,12 @@ func (h *Hub) run(ctx context.Context) {
 			s := collect.Sample{T: now.Unix()}
 			core.Fill(&s, h.opts.Panels)
 			if gpu != nil {
-				s.GPU = gpu.Latest()
+				if list := gpu.Latest(); len(list) > 0 {
+					s.GPU = &list[0]
+					if len(list) > 1 {
+						s.GPUs = list
+					}
+				}
 			}
 			// Like sensors, process lists ride only on the tick that
 			// rescanned them; viewers keep the last set they received.

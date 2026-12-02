@@ -5,28 +5,56 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// GPUCollector keeps one nvidia-smi process alive and caches its latest line.
+// GPUCollector keeps one nvidia-smi process alive and caches the latest line
+// for each GPU it reports, keyed by nvidia-smi's index.
 type GPUCollector struct {
 	provider string
-	// basic is set when the driver rejected the extended query; from then
-	// on only the original nine fields are requested.
-	basic bool
+	// tier indexes gpuTiers. A driver that rejects a field fails the whole
+	// query, so on a run that parses nothing the collector drops to the next,
+	// smaller field list and stays there.
+	tier int
 
 	mu     sync.RWMutex
-	latest *GPU
+	latest map[int]GPU
 }
 
-const (
-	gpuBasicFields = "name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed,clocks.current.graphics,clocks.current.memory"
-	// Appended in this order; ParseGPUCSV reads them by position.
-	gpuExtraFields = "driver_version,pstate,power.limit,utilization.memory,utilization.encoder,utilization.decoder,pcie.link.gen.current,pcie.link.width.current,clocks.max.graphics,clocks.max.memory"
+var (
+	gpuBasicFields = []string{
+		"name", "utilization.gpu", "memory.used", "memory.total", "temperature.gpu",
+		"power.draw", "fan.speed", "clocks.current.graphics", "clocks.current.memory",
+	}
+	gpuExtraFields = []string{
+		"driver_version", "pstate", "power.limit", "utilization.memory", "utilization.encoder",
+		"utilization.decoder", "pcie.link.gen.current", "pcie.link.width.current",
+		"clocks.max.graphics", "clocks.max.memory",
+	}
+	// gpuFullLayout is the richest query. Throttle reasons were renamed
+	// clocks_event_reasons in newer drivers; older ones only know
+	// clocks_throttle_reasons, hence two near-identical tiers.
+	gpuFullLayout = concat(gpuBasicFields, gpuExtraFields, []string{"index", "clocks_event_reasons.active"})
+	gpuTiers      = [][]string{
+		gpuFullLayout,
+		concat(gpuBasicFields, gpuExtraFields, []string{"index", "clocks_throttle_reasons.active"}),
+		concat(gpuBasicFields, gpuExtraFields, []string{"index"}),
+		concat(gpuBasicFields, []string{"index"}),
+		gpuBasicFields,
+	}
 )
+
+func concat(parts ...[]string) []string {
+	var out []string
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
 
 func NewGPU(ctx context.Context, provider string) (*GPUCollector, bool) {
 	if provider == "" {
@@ -35,19 +63,25 @@ func NewGPU(ctx context.Context, provider string) (*GPUCollector, bool) {
 	if _, err := exec.LookPath(provider); err != nil {
 		return nil, false
 	}
-	g := &GPUCollector{provider: provider}
+	g := &GPUCollector{provider: provider, latest: make(map[int]GPU)}
 	go g.loop(ctx)
 	return g, true
 }
 
-func (g *GPUCollector) Latest() *GPU {
+// Latest returns every GPU seen, ordered by index, or nil before the first
+// line arrives.
+func (g *GPUCollector) Latest() []GPU {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	if g.latest == nil {
+	if len(g.latest) == 0 {
 		return nil
 	}
-	copy := *g.latest
-	return &copy
+	out := make([]GPU, 0, len(g.latest))
+	for _, v := range g.latest {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
+	return out
 }
 
 func (g *GPUCollector) loop(ctx context.Context) {
@@ -58,9 +92,8 @@ func (g *GPUCollector) loop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if parsed == 0 && !g.basic {
-			// Older drivers fail the whole query on one unknown field.
-			g.basic = true
+		if parsed == 0 && g.tier < len(gpuTiers)-1 {
+			g.tier++
 			continue
 		}
 		if time.Since(started) > 30*time.Second {
@@ -77,12 +110,9 @@ func (g *GPUCollector) loop(ctx context.Context) {
 }
 
 func (g *GPUCollector) runOnce(ctx context.Context) (parsed int) {
-	fields := gpuBasicFields
-	if !g.basic {
-		fields += "," + gpuExtraFields
-	}
+	layout := gpuTiers[g.tier]
 	cmd := exec.CommandContext(ctx, g.provider,
-		"--query-gpu="+fields,
+		"--query-gpu="+strings.Join(layout, ","),
 		"--format=csv,noheader,nounits",
 		"-l", "1",
 	)
@@ -107,48 +137,104 @@ func (g *GPUCollector) runOnce(ctx context.Context) (parsed int) {
 		if line == "" {
 			continue
 		}
-		if gpu, err := ParseGPUCSV(line); err == nil {
+		if gpu, err := ParseGPULine(layout, line); err == nil {
 			parsed++
 			g.mu.Lock()
-			g.latest = gpu
+			g.latest[gpu.Index] = *gpu
 			g.mu.Unlock()
 		}
 	}
 	return parsed
 }
 
-// ParseGPUCSV parses one nvidia-smi query line: the nine basic fields,
-// optionally followed by the extended ones. Values may be "[N/A]" on hardware
-// that does not expose a sensor; those become zero or empty.
+// ParseGPUCSV parses a line in the full field order, tolerating lines that
+// stop early (as older field lists do). Kept for tests and callers that do
+// not track the layout.
 func ParseGPUCSV(line string) (*GPU, error) {
+	return ParseGPULine(gpuFullLayout, line)
+}
+
+// ParseGPULine maps one nvidia-smi CSV line onto the named fields of layout.
+// Values may be "[N/A]" on hardware without that sensor; those become zero
+// or empty. At least the nine basic fields must be present.
+func ParseGPULine(layout []string, line string) (*GPU, error) {
 	f := strings.Split(line, ",")
-	if len(f) < 9 {
-		return nil, fmt.Errorf("gpu csv: got %d fields, want 9", len(f))
+	if len(f) < len(gpuBasicFields) {
+		return nil, fmt.Errorf("gpu csv: got %d fields, want at least %d", len(f), len(gpuBasicFields))
+	}
+	v := make(map[string]string, len(layout))
+	for i, name := range layout {
+		if i < len(f) {
+			v[name] = f[i]
+		}
 	}
 	g := &GPU{
-		Name:        strings.TrimSpace(f[0]),
-		Util:        parseNum(f[1]),
-		VRAMUsedMB:  toUint(parseNum(f[2])),
-		VRAMTotalMB: toUint(parseNum(f[3])),
-		TempC:       parseNum(f[4]),
-		PowerW:      parseNum(f[5]),
-		FanPct:      parseNum(f[6]),
-		CoreMHz:     parseNum(f[7]),
-		MemMHz:      parseNum(f[8]),
+		Name:        strings.TrimSpace(v["name"]),
+		Util:        parseNum(v["utilization.gpu"]),
+		VRAMUsedMB:  toUint(parseNum(v["memory.used"])),
+		VRAMTotalMB: toUint(parseNum(v["memory.total"])),
+		TempC:       parseNum(v["temperature.gpu"]),
+		PowerW:      parseNum(v["power.draw"]),
+		FanPct:      parseNum(v["fan.speed"]),
+		CoreMHz:     parseNum(v["clocks.current.graphics"]),
+		MemMHz:      parseNum(v["clocks.current.memory"]),
+		Driver:      parseText(v["driver_version"]),
+		PState:      parseText(v["pstate"]),
+		PowerLimitW: parseNum(v["power.limit"]),
+		MemUtil:     parseNum(v["utilization.memory"]),
+		EncUtil:     parseNum(v["utilization.encoder"]),
+		DecUtil:     parseNum(v["utilization.decoder"]),
+		PCIeGen:     int(parseNum(v["pcie.link.gen.current"])),
+		PCIeWidth:   int(parseNum(v["pcie.link.width.current"])),
+		MaxCoreMHz:  parseNum(v["clocks.max.graphics"]),
+		MaxMemMHz:   parseNum(v["clocks.max.memory"]),
+		Index:       int(parseNum(v["index"])),
 	}
-	if len(f) >= 19 {
-		g.Driver = parseText(f[9])
-		g.PState = parseText(f[10])
-		g.PowerLimitW = parseNum(f[11])
-		g.MemUtil = parseNum(f[12])
-		g.EncUtil = parseNum(f[13])
-		g.DecUtil = parseNum(f[14])
-		g.PCIeGen = int(parseNum(f[15]))
-		g.PCIeWidth = int(parseNum(f[16]))
-		g.MaxCoreMHz = parseNum(f[17])
-		g.MaxMemMHz = parseNum(f[18])
+	reasons, ok := v["clocks_event_reasons.active"]
+	if !ok {
+		reasons, ok = v["clocks_throttle_reasons.active"]
+	}
+	if ok {
+		g.Throttle = decodeClockReasons(reasons)
 	}
 	return g, nil
+}
+
+// clockReasons are nvidia-smi's clock event (throttle) reason bits.
+var clockReasons = []struct {
+	bit  uint64
+	name string
+}{
+	{0x1, "idle"},
+	{0x2, "app clocks"},
+	{0x4, "power cap"},
+	{0x8, "hw slowdown"},
+	{0x10, "sync boost"},
+	{0x20, "thermal"},
+	{0x40, "hw thermal"},
+	{0x80, "power brake"},
+	{0x100, "display clocks"},
+}
+
+// decodeClockReasons turns a mask such as "0x0000000000000004" into names.
+// An empty, unreadable or "[N/A]" value yields nil; a zero mask yields an
+// empty (non-nil) list, meaning "running unrestricted".
+func decodeClockReasons(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasPrefix(s, "[") {
+		return nil
+	}
+	mask, err := strconv.ParseUint(strings.TrimPrefix(strings.ToLower(s), "0x"), 16, 64)
+	if err != nil {
+		return nil
+	}
+	out := []string{}
+	for _, r := range clockReasons {
+		if mask&r.bit != 0 {
+			out = append(out, r.name)
+		}
+	}
+	return out
 }
 
 func parseText(s string) string {

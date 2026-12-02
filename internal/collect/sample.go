@@ -1,14 +1,17 @@
 package collect
 
 type Sample struct {
-	T       int64     `json:"t"`
-	Host    *Host     `json:"host,omitempty"`
-	System  *System   `json:"system,omitempty"`
-	CPU     *CPU      `json:"cpu,omitempty"`
-	Mem     *Mem      `json:"mem,omitempty"`
-	Disk    *Disk     `json:"disk,omitempty"`
-	Net     *Net      `json:"net,omitempty"`
-	GPU     *GPU      `json:"gpu,omitempty"`
+	T      int64   `json:"t"`
+	Host   *Host   `json:"host,omitempty"`
+	System *System `json:"system,omitempty"`
+	CPU    *CPU    `json:"cpu,omitempty"`
+	Mem    *Mem    `json:"mem,omitempty"`
+	Disk   *Disk   `json:"disk,omitempty"`
+	Net    *Net    `json:"net,omitempty"`
+	GPU    *GPU    `json:"gpu,omitempty"`
+	// GPUs lists every NVIDIA GPU when there is more than one; GPU is
+	// always the first (lowest index) for older viewers.
+	GPUs    []GPU     `json:"gpus,omitempty"`
 	Procs   *ProcList `json:"procs,omitempty"`
 	Battery *Battery  `json:"battery,omitempty"`
 	Sensors *Sensors  `json:"sensors,omitempty"`
@@ -146,6 +149,10 @@ type GPU struct {
 	PCIeWidth   int     `json:"pcie_width,omitempty"`
 	MaxCoreMHz  float64 `json:"max_core_mhz,omitempty"`
 	MaxMemMHz   float64 `json:"max_mem_mhz,omitempty"`
+	Index       int     `json:"index"`
+	// Throttle names the active clock limits (power cap, thermal, ...).
+	// null means the driver does not report them; [] means none active.
+	Throttle []string `json:"throttle"`
 }
 
 // ProcList is one process scan ranked four ways. Apps group processes
@@ -185,7 +192,11 @@ type Sensors struct {
 }
 
 type SensorDevice struct {
-	Name     string    `json:"name"`
+	Name string `json:"name"`
+	// Type is the LHM hardware class from the SensorId (amdcpu, gpu-nvidia,
+	// nvme, battery, ...), so viewers can find a device without guessing
+	// from its display name.
+	Type     string    `json:"type,omitempty"`
 	Readings []Reading `json:"readings"`
 }
 

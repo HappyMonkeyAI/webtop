@@ -99,7 +99,7 @@ func TestParseLHMHardware(t *testing.T) {
 		t.Fatalf("hardware = %d, want 2: %+v", len(s.Hardware), s.Hardware)
 	}
 	cpu := s.Hardware[0]
-	if cpu.Name != "AMD Ryzen 9 7950X" || len(cpu.Readings) != 3 {
+	if cpu.Name != "AMD Ryzen 9 7950X" || cpu.Type != "amdcpu" || len(cpu.Readings) != 3 {
 		t.Fatalf("cpu device wrong: %+v", cpu)
 	}
 	v := cpu.Readings[0]
@@ -110,7 +110,7 @@ func TestParseLHMHardware(t *testing.T) {
 		t.Errorf("clock reading wrong: %+v", c)
 	}
 	// Nested chips are named after the chip, not the board.
-	if chip := s.Hardware[1]; chip.Name != "Nuvoton NCT6799D" || chip.Readings[0].Kind != "fan" {
+	if chip := s.Hardware[1]; chip.Name != "Nuvoton NCT6799D" || chip.Type != "lpc" || chip.Readings[0].Kind != "fan" {
 		t.Errorf("chip device wrong: %+v", chip)
 	}
 	if len(s.Temps) != 1 || len(s.Fans) != 1 {

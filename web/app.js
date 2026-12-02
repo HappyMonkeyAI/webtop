@@ -16,7 +16,9 @@
     // the host's UTC offset in seconds.
     hostClock: null,
     skews: [],
-    hist: { cpu: [], mem: [], diskR: [], diskW: [], gpu: [] },
+    hist: { cpu: [], mem: [], diskR: [], diskW: [], gpu: [], vram: [], power: [] },
+    // Every NVIDIA GPU in the latest sample, ordered by index.
+    gpuList: [],
     netRows: new Map(),
     // Interface byte counters when this page first saw each adapter, for
     // "this session" totals. Survives card rebuilds, not page reloads.
@@ -307,7 +309,11 @@
     switch (r.kind) {
       case 'voltage': s = v.toFixed(3); break;
       case 'fan': case 'clock': s = Math.round(v).toString(); break;
-      case 'temperature': case 'load': case 'control': case 'power': s = v.toFixed(1); break;
+      case 'temperature': case 'load': case 'control': case 'power': case 'level': s = v.toFixed(1); break;
+      case 'data':
+        if (r.unit === 'GB' && v >= 1000) return (v / 1000).toFixed(2) + ' TB';
+        s = Math.abs(v) >= 100 ? Math.round(v).toString() : v.toFixed(2);
+        break;
       default: s = Math.abs(v) >= 100 ? Math.round(v).toString() : v.toFixed(2);
     }
     return r.unit ? s + ' ' + r.unit : s;
@@ -360,6 +366,133 @@
     }
   }
 
+  /* LibreHardwareMonitor lookups. Sensor data arrives every 5 s and is kept
+     in state.last.sensors; these read whatever was seen last. */
+
+  function lhmDevices(pred) {
+    const s = state.last.sensors;
+    return ((s && s.hardware) || []).filter((d) => pred(d.type || '', d));
+  }
+
+  function lhmFind(dev, kind, re) {
+    if (!dev) return null;
+    return (dev.readings || []).find((r) => r.kind === kind && re.test(r.label)) || null;
+  }
+
+  const fmtR = (r) => (r ? fmtReading(r) : '');
+
+  function pickGPU(list) {
+    list = list || state.gpuList;
+    if (!list.length) return undefined;
+    const want = opt('gpu', 'index');
+    return list.find((g) => g.index === want) || list[0];
+  }
+
+  // lhmGPUDevice finds the LHM device for a GPU: the n-th NVIDIA device
+  // for nvidia-smi index n, otherwise the first GPU device of any vendor.
+  function lhmGPUDevice(g) {
+    if (g && !g.via) {
+      const nv = lhmDevices((t) => t === 'gpu-nvidia');
+      // Only trust a positional match; never show another GPU's readings.
+      return nv[g.index] || null;
+    }
+    return lhmDevices((t) => t.startsWith('gpu'))[0] || null;
+  }
+
+  // lhmGPU builds a GPU-card object from LHM when nvidia-smi gave nothing.
+  function lhmGPU() {
+    const dev = lhmDevices((t) => t.startsWith('gpu'))[0];
+    if (!dev) return null;
+    const load = lhmFind(dev, 'load', /gpu core|d3d 3d|^core/i) || lhmFind(dev, 'load', /./);
+    const used = lhmFind(dev, 'smalldata', /memory used|d3d dedicated memory used/i);
+    const total = lhmFind(dev, 'smalldata', /memory total/i);
+    const temp = lhmFind(dev, 'temperature', /core|gpu/i) || lhmFind(dev, 'temperature', /./);
+    const power = lhmFind(dev, 'power', /package|core|total|gpu/i) || lhmFind(dev, 'power', /./);
+    const core = lhmFind(dev, 'clock', /core/i);
+    const mem = lhmFind(dev, 'clock', /memory/i);
+    return {
+      via: 'lhm',
+      index: 0,
+      name: dev.name,
+      util: load ? load.v : 0,
+      vram_used_mb: used ? used.v : 0,
+      vram_total_mb: total ? total.v : 0,
+      temp_c: temp ? temp.v : 0,
+      power_w: power ? power.v : 0,
+      core_mhz: core ? core.v : 0,
+      mem_mhz: mem ? mem.v : 0,
+    };
+  }
+
+  function renderCPUSensors() {
+    const box = $('cpuLHM');
+    if (!box) return;
+    const dev = lhmDevices((t) => /cpu$/.test(t))[0];
+    const temp = lhmFind(dev, 'temperature', /package|tctl|tdie/i) || lhmFind(dev, 'temperature', /./);
+    const power = lhmFind(dev, 'power', /package/i) || lhmFind(dev, 'power', /./);
+    const volt = lhmFind(dev, 'voltage', /core|vid|svi/i);
+    const clocks = dev ? (dev.readings || []).filter((r) => r.kind === 'clock' && /core #?\d/i.test(r.label)) : [];
+    let clock = '';
+    if (clocks.length) {
+      const vals = clocks.map((r) => num(r.v));
+      const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      clock = (avg / 1000).toFixed(2) + ' GHz avg · ' + (Math.max(...vals) / 1000).toFixed(2) + ' max';
+    }
+    kv(box, 'cpu', 'temp', 'Temperature', fmtR(temp), 'lhm');
+    kv(box, 'cpu', 'power', 'Package power', fmtR(power), 'lhm');
+    kv(box, 'cpu', 'clock', 'Core clocks', clock, 'lhm');
+    kv(box, 'cpu', 'volt', 'Core voltage', fmtR(volt), 'lhm');
+  }
+
+  function renderDrives() {
+    const box = $('diskDrives');
+    if (!box) return;
+    const drives = lhmDevices((t) => t === 'nvme' || t === 'hdd' || t === 'ssd' || t === 'storage');
+    box.dataset.empty = drives.length ? '' : '1';
+    box.hidden = !drives.length || !opt('disk', 'lhm');
+    drives.forEach((d, i) => {
+      const temp = lhmFind(d, 'temperature', /composite|temperature|^temp/i) || lhmFind(d, 'temperature', /./);
+      const used = lhmFind(d, 'level', /percentage used/i);
+      const life = lhmFind(d, 'level', /remaining life|life/i);
+      const written = lhmFind(d, 'data', /data written|host writes|total.*writ/i);
+      const parts = [fmtR(temp)];
+      if (life) parts.push(Math.round(num(life.v)) + '% life left');
+      else if (used) parts.push(Math.round(num(used.v)) + '% worn');
+      if (written) parts.push(fmtR(written) + ' written');
+      kv(box, 'disk', 'drv' + i, d.name, parts.filter(Boolean).join(' · '));
+    });
+  }
+
+  // powerSummary totals CPU package and NVIDIA GPU power. Other GPUs (often
+  // integrated, so already inside the CPU package) are listed but not added.
+  function powerSummary() {
+    const out = { parts: [], total: 0, battery: null };
+    const cpu = lhmDevices((t) => /cpu$/.test(t))[0];
+    const cpuP = lhmFind(cpu, 'power', /package/i) || lhmFind(cpu, 'power', /./);
+    if (cpuP) out.parts.push({ label: 'CPU package', value: num(cpuP.v), inTotal: true });
+    if (state.gpuList.length) {
+      for (const g of state.gpuList) {
+        if (g.power_w) {
+          out.parts.push({ label: state.gpuList.length > 1 ? 'GPU ' + g.index : 'GPU', value: num(g.power_w), inTotal: true });
+        }
+      }
+    }
+    for (const d of lhmDevices((t) => t.startsWith('gpu'))) {
+      if (d.type === 'gpu-nvidia' && state.gpuList.length) continue;
+      const r = lhmFind(d, 'power', /package|board|total|gpu power|core/i) || lhmFind(d, 'power', /./);
+      if (r) out.parts.push({ label: d.name, value: num(r.v), inTotal: d.type === 'gpu-nvidia' });
+    }
+    for (const d of lhmDevices((t) => t === 'psu')) {
+      const r = lhmFind(d, 'power', /total|output/i) || lhmFind(d, 'power', /./);
+      if (r) out.parts.push({ label: d.name + ' (PSU)', value: num(r.v), inTotal: false });
+    }
+    const batt = lhmDevices((t) => t === 'battery')[0];
+    const rate = lhmFind(batt, 'power', /charge|discharge|rate/i);
+    if (rate) out.battery = { ...rate, label: rate.label.toLowerCase() };
+    out.total = out.parts.filter((x) => x.inTotal).reduce((a, x) => a + x.value, 0);
+    return out;
+  }
+
   const CPU_SCALE_OPT = {
     id: 'cpuScale', label: 'Process CPU as', type: 'select', def: 'machine',
     choices: [['machine', '% of whole machine'], ['core', '% of one core']],
@@ -410,6 +543,7 @@
         { id: 'model', label: 'CPU model', def: true },
         { id: 'topapps', label: 'Top apps (needs processes on host)', def: true },
         CPU_SCALE_OPT,
+        { id: 'lhm', label: 'Extra readings from Sensors (LHM)', def: true },
       ],
       html:
         '<div class="headline"><span id="cpuTotal" class="big">—</span><span class="unit">%</span>' +
@@ -419,6 +553,7 @@
         '<div id="cpuCores" class="cores" data-opt="cores"></div>' +
         '<div id="cpuModel" class="sub ellipsis" data-opt="model"></div>' +
         '<div id="cpuMeta" class="sub">—</div>' +
+        '<div id="cpuLHM" class="kvs" data-opt="lhm"></div>' +
         '<div id="cpuTop" class="kvs top-apps" data-opt="topapps"></div>',
       data: (s) => s.cpu,
       render(c) {
@@ -454,6 +589,7 @@
         model.textContent = c.model || '';
         model.title = c.model || '';
         $('cpuMeta').textContent = (c.cores || list.length) + ' threads · ' + Math.round(num(c.mhz)) + ' MHz base';
+        renderCPUSensors();
         renderTopApps('cpu');
       },
     },
@@ -506,6 +642,7 @@
         { id: 'volio', label: 'Per-volume activity', def: true },
         { id: 'fstype', label: 'File system and size', def: false },
         { id: 'totals', label: 'Totals since boot', def: false },
+        { id: 'lhm', label: 'Drive temperature and wear (LHM)', def: true },
       ],
       html:
         '<div class="rates"><span>read <b id="diskR">—</b></span><span>write <b id="diskW">—</b></span></div>' +
@@ -513,6 +650,7 @@
         '<div id="diskStats" class="sub stats" data-opt="stats"></div>' +
         '<div id="diskKV" class="kvs"></div>' +
         '<div id="diskTotals" class="sub" data-opt="totals"></div>' +
+        '<div id="diskDrives" class="kvs labelled" data-label="drives" data-opt="lhm"></div>' +
         '<div id="disks" class="vols" data-opt="volumes"></div>',
       data: (s) => s.disk,
       render(d) {
@@ -525,6 +663,7 @@
           ? Math.round(num(d.read_iops)) + ' r/s · ' + Math.round(num(d.write_iops)) + ' w/s' : '', 'iops');
         kv(dkv, 'disk', 'lat', 'Latency', d.read_lat_ms !== undefined
           ? fmtMS(d.read_lat_ms) + ' read · ' + fmtMS(d.write_lat_ms) + ' write' : '', 'latency');
+        renderDrives();
         $('diskTotals').textContent = 'since boot: read ' + fmtBytes(d.read_total) + ' · written ' + fmtBytes(d.write_total);
 
         const vols = $('disks');
@@ -621,7 +760,9 @@
       opts: [
         { id: 'spark', label: 'History graph', def: true },
         { id: 'stats', label: 'Min / avg / peak of the graph', def: true },
+        { id: 'vramGraph', label: 'VRAM line on the graph', def: true },
         { id: 'vram', label: 'VRAM', def: true },
+        { id: 'throttle', label: 'Clock limits (throttle reasons)', def: true },
         { id: 'temp', label: 'Temperature', def: true },
         { id: 'power', label: 'Power', def: true },
         { id: 'fan', label: 'Fan', def: true },
@@ -631,6 +772,7 @@
         { id: 'pstate', label: 'Performance state', def: false },
         { id: 'pcie', label: 'PCIe link', def: false },
         { id: 'driver', label: 'Driver version', def: false },
+        { id: 'lhm', label: 'Extra readings from Sensors (LHM)', def: true },
       ],
       html:
         '<div class="ringrow">' + ring('gpuRing') +
@@ -638,17 +780,55 @@
         '<canvas id="gpuSpark" class="spark" data-opt="spark"></canvas>' +
         '<div id="gpuStats" class="sub stats" data-opt="stats"></div>' +
         '<div id="gpuKV" class="kvs"></div>',
-      data: (s) => s.gpu,
+      data: (s) => {
+        state.gpuList = s.gpus || (s.gpu ? [s.gpu] : []);
+        return pickGPU();
+      },
+      // GPU picker, only when nvidia-smi reports more than one.
+      menuExtra(menu) {
+        if (state.gpuList.length < 2) return;
+        const label = el('label', 'menu-row menu-sub');
+        label.appendChild(el('span', '', 'Show GPU'));
+        const sel = el('select', 'theme-select');
+        for (const g of state.gpuList) {
+          const o = el('option', '', g.index + ': ' + g.name);
+          o.value = String(g.index);
+          sel.appendChild(o);
+        }
+        sel.value = String(opt('gpu', 'index') || state.gpuList[0].index);
+        sel.addEventListener('change', () => {
+          setOpt('gpu', 'index', Number(sel.value));
+          state.hist.gpu = [];
+          state.hist.vram = [];
+          state.last.gpu = pickGPU();
+          rerender('gpu');
+        });
+        label.appendChild(sel);
+        menu.appendChild(label);
+      },
       render(g) {
+        let via = '';
+        if (!g) {
+          // No NVIDIA data: fall back to an AMD/Intel (or any) GPU from LHM.
+          g = lhmGPU();
+          via = g ? ' · via LHM' : '';
+        }
         if (!g) {
           $('gpuName').textContent = 'unavailable';
           return;
         }
         setRing('gpuRing', g.util);
         $('gpuUtil').textContent = Math.round(num(g.util)) + '%';
-        $('gpuName').textContent = g.name || 'GPU';
+        const many = state.gpuList.length > 1 ? ' (GPU ' + g.index + ' of ' + state.gpuList.length + ')' : '';
+        $('gpuName').textContent = (g.name || 'GPU') + many + via;
         $('gpuName').title = g.name || '';
-        drawSpark($('gpuSpark'), [state.hist.gpu], [cssVar('--ok')], 100);
+        const series = [state.hist.gpu];
+        const colors = [cssVar('--ok')];
+        if (opt('gpu', 'vramGraph') && state.hist.vram.some((v) => v > 0)) {
+          series.push(state.hist.vram);
+          colors.push(cssVar('--accent-2'));
+        }
+        drawSpark($('gpuSpark'), series, colors, 100);
         statLine('gpuStats', [state.hist.gpu], [(v) => v.toFixed(0) + '%']);
         const box = $('gpuKV');
         const mhz = (cur, max) => (cur || max ? Math.round(num(cur)) + (max ? ' / ' + Math.round(num(max)) : '') + ' MHz' : '');
@@ -666,6 +846,12 @@
         kv(box, 'gpu', 'pstate', 'P-state', g.pstate || '', 'pstate');
         kv(box, 'gpu', 'pcie', 'PCIe link', g.pcie_gen ? 'Gen ' + g.pcie_gen + ' x' + num(g.pcie_width) : '', 'pcie');
         kv(box, 'gpu', 'driver', 'Driver', g.driver || '', 'driver');
+        kv(box, 'gpu', 'throttle', 'Clock limits', !Array.isArray(g.throttle) ? ''
+          : g.throttle.length ? g.throttle.join(', ') : 'none', 'throttle');
+        const dev = lhmGPUDevice(g);
+        kv(box, 'gpu', 'hotspot', 'Hot spot', fmtR(lhmFind(dev, 'temperature', /hot ?spot/i)), 'lhm');
+        kv(box, 'gpu', 'memjn', 'Memory junction', fmtR(lhmFind(dev, 'temperature', /memory junction|mem(ory)? temp/i)), 'lhm');
+        kv(box, 'gpu', 'gvolt', 'Core voltage', fmtR(lhmFind(dev, 'voltage', /core/i)), 'lhm');
       },
     },
 
@@ -814,11 +1000,15 @@
     battery: {
       title: 'Battery',
       always: true,
-      opts: [{ id: 'remaining', label: 'Time remaining', def: true }],
+      opts: [
+        { id: 'remaining', label: 'Time remaining', def: true },
+        { id: 'lhm', label: 'Charge rate, wear and voltage (LHM)', def: true },
+      ],
       html:
         '<div class="ringrow">' + ring('battRing') +
         '<div><div id="battPct" class="big">—</div><div id="battState" class="sub">—</div>' +
-        '<div id="battLeft" class="sub" data-opt="remaining"></div></div></div>',
+        '<div id="battLeft" class="sub" data-opt="remaining"></div></div></div>' +
+        '<div id="battKV" class="kvs" data-opt="lhm"></div>',
       data: (s) => s.battery,
       render(b) {
         if (!b) {
@@ -832,6 +1022,45 @@
         $('battPct').textContent = b.pct + '%';
         $('battState').textContent = b.state + (b.ac ? ' · AC' : '');
         $('battLeft').textContent = b.remaining_s ? fmtDuration(b.remaining_s) + ' remaining' : '';
+        const dev = lhmDevices((t) => t === 'battery')[0];
+        const box = $('battKV');
+        kv(box, 'battery', 'rate', 'Rate', fmtR(lhmFind(dev, 'power', /charge|discharge|rate/i)), 'lhm');
+        kv(box, 'battery', 'wear', 'Wear', fmtR(lhmFind(dev, 'level', /wear|degradation/i)), 'lhm');
+        kv(box, 'battery', 'volt', 'Voltage', fmtR(lhmFind(dev, 'voltage', /./)), 'lhm');
+        kv(box, 'battery', 'cap', 'Capacity', fmtR(lhmFind(dev, 'energy', /full charged|fully/i)), 'lhm');
+      },
+    },
+
+    power: {
+      title: 'Power',
+      needs: 'sensors',
+      always: true,
+      opts: [
+        { id: 'spark', label: 'History graph', def: true },
+        { id: 'stats', label: 'Min / avg / peak of the graph', def: true },
+        { id: 'parts', label: 'Per-component breakdown', def: true },
+      ],
+      html:
+        '<div class="headline"><span id="powTotal" class="big">—</span><span class="unit">W</span>' +
+        '<span id="powNote" class="split sub"></span></div>' +
+        '<canvas id="powSpark" class="spark" data-opt="spark"></canvas>' +
+        '<div id="powStats" class="sub stats" data-opt="stats"></div>' +
+        '<div id="powKV" class="kvs" data-opt="parts"></div>',
+      data: () => ({}),
+      render() {
+        const ps = powerSummary();
+        const has = ps.parts.some((x) => x.inTotal);
+        $('powTotal').textContent = has ? ps.total.toFixed(0) : '—';
+        const inc = ps.parts.filter((x) => x.inTotal).map((x) => (x.label === 'CPU package' ? 'CPU' : 'GPU'));
+        $('powNote').textContent = has ? [...new Set(inc)].join(' + ') : 'needs LHM or nvidia-smi';
+        drawSpark($('powSpark'), [state.hist.power], [cssVar('--warn')]);
+        statLine('powStats', [state.hist.power], [(v) => v.toFixed(0) + ' W']);
+        const box = $('powKV');
+        if (box._rows) for (const row of box._rows.values()) row.hidden = true;
+        ps.parts.forEach((x, i) => {
+          kv(box, 'power', 'p' + i, x.label + (x.inTotal ? '' : ' (not in total)'), x.value.toFixed(1) + ' W', 'parts');
+        });
+        if (ps.battery) kv(box, 'power', 'batt', 'Battery ' + ps.battery.label, fmtR(ps.battery), 'parts');
       },
     },
 
@@ -859,7 +1088,11 @@
     },
   };
 
-  const DEFAULT_ORDER = ['cpu', 'memory', 'disk', 'network', 'gpu', 'processes', 'sensors', 'battery', 'clock', 'system'];
+  const DEFAULT_ORDER = ['cpu', 'memory', 'disk', 'network', 'gpu', 'power', 'processes', 'sensors', 'battery', 'clock', 'system'];
+
+  // A panel exists when the host enables it, or, for browser-only panels
+  // such as Power, when the host enables the panel it is built from.
+  const available = (p, key) => !!(p[key] || (PANELS[key].needs && p[PANELS[key].needs]));
   if (!layout.order.length) layout.order = DEFAULT_ORDER.slice();
 
   /* ---------- host clock ---------- */
@@ -1196,7 +1429,7 @@
     const chooser = el('div', 'add-chooser');
     chooser.hidden = true;
 
-    const avail = panelOrder().filter((k) => p[k] && hidden.has(k));
+    const avail = panelOrder().filter((k) => available(p, k) && hidden.has(k));
     if (!avail.length) {
       chooser.appendChild(el('div', 'sub', 'all panels are shown'));
     } else {
@@ -1240,7 +1473,7 @@
     state.built.clear();
     state.netRows.clear();
     for (const key of panelOrder()) {
-      if (!p[key] || hidden.has(key)) continue;
+      if (!available(p, key) || hidden.has(key)) continue;
       card(key);
       state.built.add(key);
     }
@@ -1285,7 +1518,11 @@
       push(state.hist.diskR, s.disk.read_bps);
       push(state.hist.diskW, s.disk.write_bps);
     }
-    if (s.gpu) push(state.hist.gpu, s.gpu.util);
+    const g = pickGPU(s.gpus || (s.gpu ? [s.gpu] : [])) || lhmGPU();
+    if (g) {
+      push(state.hist.gpu, g.util);
+      push(state.hist.vram, g.vram_total_mb ? (num(g.vram_used_mb) / g.vram_total_mb) * 100 : 0);
+    }
     if (s.net) {
       for (const i of s.net.interfaces || []) {
         const ses = state.netSession.get(i.name);
@@ -1325,6 +1562,10 @@
       if (d === undefined && !p.always) continue;
       state.last[key] = d;
       if (state.built.has(key)) p.render(d);
+    }
+    if (state.cfg && state.cfg.panels && (state.cfg.panels.sensors || state.cfg.panels.gpu)) {
+      const ps = powerSummary();
+      if (ps.parts.some((x) => x.inTotal)) push(state.hist.power, ps.total);
     }
     if (s.procs) {
       renderTopApps('cpu');

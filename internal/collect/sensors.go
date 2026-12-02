@@ -125,7 +125,7 @@ func ParseLHM(body []byte) *Sensors {
 				if !ok {
 					i = len(devices)
 					index[hw] = i
-					devices = append(devices, SensorDevice{Name: hw})
+					devices = append(devices, SensorDevice{Name: hw, Type: sensorHardware(n.SensorID)})
 				}
 				devices[i].Readings = append(devices[i].Readings, Reading{
 					Label: label,
@@ -167,6 +167,17 @@ func sensorKind(id string) string {
 		return "other"
 	}
 	return strings.ToLower(parts[len(parts)-2])
+}
+
+// sensorHardware returns the first segment of an LHM SensorId, which names
+// the hardware class: amdcpu, intelcpu, gpu-nvidia, gpu-amd, gpu-intel,
+// nvme, hdd, lpc, memory, battery, psu, ...
+func sensorHardware(id string) string {
+	parts := strings.Split(strings.Trim(id, "/"), "/")
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.ToLower(parts[0])
 }
 
 // sensorUnit is whatever follows the number in an LHM value ("1.25 V" -> "V").

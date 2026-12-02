@@ -60,9 +60,10 @@ Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access be
 | --- | --- | --- |
 | Core | CPU total, per-core and user/system split; memory, swap and Windows commit charge; disk throughput, operations per second and latency, per-volume usage, file system and activity; per-adapter rates, totals, session totals and peaks, packets, errors, addresses; min/avg/peak over each graph | on |
 | System | OS, kernel, architecture, CPU model, cores/threads, cache, installed RAM, boot time, process count | on |
-| GPU | NVIDIA utilisation, VRAM, temperature, power and limit, fan, current/max clocks, memory-controller and encoder/decoder load, P-state, PCIe link, driver (one long-lived `nvidia-smi`; falls back to the basic fields on old drivers) | on |
+| GPU | NVIDIA utilisation, VRAM (with a graph line), temperature, power and limit, fan, current/max clocks, clock limits (throttle reasons), memory-controller and encoder/decoder load, P-state, PCIe link, driver; a picker when there are several GPUs (one long-lived `nvidia-smi`, stepping down to fewer fields on old drivers). Without NVIDIA, an AMD/Intel GPU from LHM | on |
 | Optional | Processes (5 s): sort by CPU or memory, group by app, CPU as % of the machine or of one core; also feeds the "top apps" rows in the CPU and Memory cards. Battery (with time remaining), clock/uptime | off |
-| Sensors | Every LibreHardwareMonitor reading (temperatures, fans, power, loads, clocks, voltages, data), grouped by device, with min/max (5 s) | off |
+| Sensors | Every LibreHardwareMonitor reading (temperatures, fans, power, loads, clocks, voltages, data), grouped by device, with min/max (5 s). Also feeds the CPU (temperature, package power, clocks, voltage), GPU (hot spot, memory junction), Disks (drive temperature, wear, data written) and Battery (rate, wear) cards | off |
+| Power | Browser-only card that appears with Sensors: CPU package + NVIDIA GPU watts with history, plus a breakdown and battery rate | with sensors |
 
 Cards show a sensible subset by default; the rest is switched on per card from its ⚙ menu.
 

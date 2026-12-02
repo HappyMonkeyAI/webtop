@@ -23,17 +23,21 @@ Already shipped before this plan (commit `7fb683c`): draggable cards, per-card �
 - Network "this session" totals (from when the page first saw the adapter; reset if a counter goes backwards) and peak rates over the graph window.
 - Network adapter picker in ⚙: untick adapters to hide them; stored as `network.ifaces` in `webtop.layout`.
 
-### Batch 3 — GPU correctness and depth
+### Batch 3 — GPU correctness and depth (done, 2026-12-02)
 
-- Multi-GPU: `nvidia-smi` emits one line per GPU and today the last line wins. Add `index` to the query and send a list; the card gets a GPU picker or stacks them.
-- Throttle reasons (`clocks_event_reasons.active`), decoded to power / thermal / idle / app clocks.
-- VRAM history sparkline.
+- Multi-GPU: the query now includes `index` and the collector keeps the latest line per GPU. Samples carry `gpu` (lowest index, for older viewers) and `gpus` when there is more than one; the GPU card's ⚙ has a "Show GPU" picker.
+- Throttle reasons decoded from the bitmask into names (power cap, thermal, hw slowdown, idle, ...), shown as "Clock limits". `throttle` is null when unreported and [] when nothing limits the clocks.
+- Parsing is by field name, and the query steps down through five tiers when a driver rejects a field: `clocks_event_reasons` (new name), `clocks_throttle_reasons` (old name), extended without reasons, basic plus index, basic.
+- VRAM % drawn as a second line on the GPU graph (⚙ "VRAM line on the graph").
+- Verified against a fake two-GPU `nvidia-smi` that rejects the new field name; not yet on real NVIDIA hardware.
 
-### Batch 4 — LHM enrichment and a Power card
+### Batch 4 — LHM enrichment and a Power card (done, 2026-12-02)
 
-- When the sensors panel is on, pull CPU package temperature, package power and live clock into the CPU card, GPU hot-spot and memory-junction temperatures into the GPU card, and drive temperature and wear into the Disks card.
-- Power card: CPU, GPU and total power from LHM; battery charge or discharge rate in watts (needs the battery IOCTL, not `GetSystemPowerStatus`).
-- AMD and Intel GPUs via LHM where `nvidia-smi` is absent.
+- LHM devices now carry `type` (the SensorId hardware class: `amdcpu`, `gpu-nvidia`, `nvme`, `battery`, ...), so the browser finds readings without guessing from display names.
+- CPU card: temperature, package power, average and max core clock, core voltage. GPU card: hot spot, memory junction, core voltage (matched to the NVIDIA device by position only). Disks card: per-drive temperature, wear or life left, data written. Battery card: charge/discharge rate, wear, voltage, capacity. All under ⚙ options and hidden when LHM is not running.
+- GPU card falls back to an AMD/Intel GPU from LHM when `nvidia-smi` gives nothing ("via LHM").
+- Power card (browser-only; appears when the host enables `sensors`): total of CPU package and NVIDIA GPU power with history and min/avg/peak, plus a breakdown. Other GPUs (usually integrated, already inside the CPU package) and PSUs are listed but not added. Battery rate comes from LHM, so no battery IOCTL was needed.
+- Verified against a fake LHM feed with CPU, iGPU, NVIDIA, NVMe and battery devices.
 
 ### Later / maybe
 
