@@ -61,7 +61,7 @@ Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access be
 | Core | CPU total, per-core and user/system split; memory, swap and Windows commit charge; per-volume usage, file system and I/O activity; per-adapter rates, totals, packets, errors, addresses | on |
 | System | OS, kernel, architecture, CPU model, cores/threads, cache, installed RAM, boot time, process count | on |
 | GPU | NVIDIA utilisation, VRAM, temperature, power and limit, fan, current/max clocks, memory-controller and encoder/decoder load, P-state, PCIe link, driver (one long-lived `nvidia-smi`; falls back to the basic fields on old drivers) | on |
-| Optional | Top processes (5 s), battery (with time remaining), clock/uptime | off |
+| Optional | Processes (5 s): sort by CPU or memory, group by app, CPU as % of the machine or of one core; also feeds the "top apps" rows in the CPU and Memory cards. Battery (with time remaining), clock/uptime | off |
 | Sensors | Every LibreHardwareMonitor reading (temperatures, fans, power, loads, clocks, voltages, data), grouped by device, with min/max (5 s) | off |
 
 Cards show a sensible subset by default; the rest is switched on per card from its ⚙ menu.

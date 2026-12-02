@@ -1,17 +1,17 @@
 package collect
 
 type Sample struct {
-	T       int64    `json:"t"`
-	Host    *Host    `json:"host,omitempty"`
-	System  *System  `json:"system,omitempty"`
-	CPU     *CPU     `json:"cpu,omitempty"`
-	Mem     *Mem     `json:"mem,omitempty"`
-	Disk    *Disk    `json:"disk,omitempty"`
-	Net     *Net     `json:"net,omitempty"`
-	GPU     *GPU     `json:"gpu,omitempty"`
-	Procs   []Proc   `json:"procs,omitempty"`
-	Battery *Battery `json:"battery,omitempty"`
-	Sensors *Sensors `json:"sensors,omitempty"`
+	T       int64     `json:"t"`
+	Host    *Host     `json:"host,omitempty"`
+	System  *System   `json:"system,omitempty"`
+	CPU     *CPU      `json:"cpu,omitempty"`
+	Mem     *Mem      `json:"mem,omitempty"`
+	Disk    *Disk     `json:"disk,omitempty"`
+	Net     *Net      `json:"net,omitempty"`
+	GPU     *GPU      `json:"gpu,omitempty"`
+	Procs   *ProcList `json:"procs,omitempty"`
+	Battery *Battery  `json:"battery,omitempty"`
+	Sensors *Sensors  `json:"sensors,omitempty"`
 }
 
 type Host struct {
@@ -138,11 +138,24 @@ type GPU struct {
 	MaxMemMHz   float64 `json:"max_mem_mhz,omitempty"`
 }
 
+// ProcList is one process scan ranked four ways. Apps group processes
+// that share a name; their CPU and RSS are sums and Count is how many.
+type ProcList struct {
+	ByCPU   []Proc `json:"by_cpu"`
+	ByMem   []Proc `json:"by_mem"`
+	AppsCPU []Proc `json:"apps_cpu"`
+	AppsMem []Proc `json:"apps_mem"`
+	Total   int    `json:"total"`
+}
+
+// Proc is a process or, in the app lists, a group of them. CPU is percent
+// of one logical core (so it can exceed 100 for multi-threaded work).
 type Proc struct {
-	Name string  `json:"name"`
-	PID  int32   `json:"pid"`
-	CPU  float64 `json:"cpu"`
-	RSS  uint64  `json:"rss"`
+	Name  string  `json:"name"`
+	PID   int32   `json:"pid,omitempty"`
+	CPU   float64 `json:"cpu"`
+	RSS   uint64  `json:"rss"`
+	Count int     `json:"count,omitempty"`
 }
 
 type Battery struct {

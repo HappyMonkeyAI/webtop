@@ -210,6 +210,8 @@
       if (optId) row.dataset.opt = optId;
       container._rows.set(id, row);
       container.appendChild(row);
+    } else if (row.firstChild.textContent !== label) {
+      row.firstChild.textContent = label;
     }
     const empty = value === '' || value === null || value === undefined;
     row.lastChild.textContent = empty ? '' : value;
@@ -308,6 +310,45 @@
     return r.unit ? s + ' ' + r.unit : s;
   }
 
+  const CPU_SCALE_OPT = {
+    id: 'cpuScale', label: 'Process CPU as', type: 'select', def: 'machine',
+    choices: [['machine', '% of whole machine'], ['core', '% of one core']],
+  };
+
+  // Process CPU arrives as percent of one logical core; dividing by the
+  // thread count gives Task Manager's "% of the whole machine" view.
+  function cpuScale(key) {
+    if (opt(key, 'cpuScale') !== 'machine') return 1;
+    const c = state.last.cpu;
+    const y = state.last.system;
+    return Math.max(1, num((c && c.cores) || (y && y.logical_cores) || 1));
+  }
+
+  // procList picks one of the four ranked lists. Older servers sent a plain
+  // array sorted by CPU, which is used as-is.
+  function procList(pl, group, sort) {
+    if (!pl) return [];
+    if (Array.isArray(pl)) return pl;
+    const key = (group ? 'apps_' : 'by_') + (sort === 'mem' ? 'mem' : 'cpu');
+    return pl[key] || [];
+  }
+
+  function renderTopApps(key) {
+    if (!state.built.has(key)) return;
+    const box = $(key === 'cpu' ? 'cpuTop' : 'memTop');
+    const isCPU = key === 'cpu';
+    const list = procList(state.last.processes, true, isCPU ? 'cpu' : 'mem').slice(0, 3);
+    box.dataset.empty = list.length ? '' : '1';
+    box.hidden = !list.length || !opt(key, 'topapps');
+    const scale = cpuScale(key);
+    for (let i = 0; i < 3; i++) {
+      const p = list[i];
+      const label = p ? p.name + (p.count > 1 ? ' ×' + p.count : '') : '';
+      const value = !p ? '' : isCPU ? fmtPct(num(p.cpu) / scale) : fmtBytes(p.rss);
+      kv(box, key, 'top' + i, label, value);
+    }
+  }
+
   const PANELS = {
     cpu: {
       title: 'CPU',
@@ -316,6 +357,8 @@
         { id: 'cores', label: 'Per-core bars', def: true },
         { id: 'split', label: 'User / system split', def: true },
         { id: 'model', label: 'CPU model', def: true },
+        { id: 'topapps', label: 'Top apps (needs processes on host)', def: true },
+        CPU_SCALE_OPT,
       ],
       html:
         '<div class="headline"><span id="cpuTotal" class="big">—</span><span class="unit">%</span>' +
@@ -323,7 +366,8 @@
         '<canvas id="cpuSpark" class="spark" data-opt="spark"></canvas>' +
         '<div id="cpuCores" class="cores" data-opt="cores"></div>' +
         '<div id="cpuModel" class="sub ellipsis" data-opt="model"></div>' +
-        '<div id="cpuMeta" class="sub">—</div>',
+        '<div id="cpuMeta" class="sub">—</div>' +
+        '<div id="cpuTop" class="kvs top-apps" data-opt="topapps"></div>',
       data: (s) => s.cpu,
       render(c) {
         const total = num(c.total);
@@ -357,6 +401,7 @@
         model.textContent = c.model || '';
         model.title = c.model || '';
         $('cpuMeta').textContent = (c.cores || list.length) + ' threads · ' + Math.round(num(c.mhz)) + ' MHz base';
+        renderTopApps('cpu');
       },
     },
 
@@ -368,12 +413,14 @@
         { id: 'swap', label: 'Swap / page file', def: true },
         { id: 'commit', label: 'Committed (Windows)', def: true },
         { id: 'cache', label: 'Cache and buffers (Linux)', def: false },
+        { id: 'topapps', label: 'Top apps (needs processes on host)', def: true },
       ],
       html:
         '<div class="ringrow">' + ring('memRing') +
         '<div><div id="memPct" class="big">—</div><div id="memMeta" class="sub">—</div></div></div>' +
         '<canvas id="memSpark" class="spark" data-opt="spark"></canvas>' +
-        '<div id="memKV" class="kvs"></div>',
+        '<div id="memKV" class="kvs"></div>' +
+        '<div id="memTop" class="kvs top-apps" data-opt="topapps"></div>',
       data: (s) => s.mem,
       render(m) {
         setRing('memRing', m.used_pct);
@@ -388,6 +435,7 @@
           m.commit_limit ? fmtBytes(m.commit_total) + ' / ' + fmtBytes(m.commit_limit) : '', 'commit');
         kv(box, 'memory', 'cached', 'Cached', m.cached ? fmtBytes(m.cached) : '', 'cache');
         kv(box, 'memory', 'buffers', 'Buffers', m.buffers ? fmtBytes(m.buffers) : '', 'cache');
+        renderTopApps('memory');
       },
     },
 
@@ -550,33 +598,66 @@
 
     processes: {
       title: 'Processes',
-      opts: [{ id: 'pid', label: 'Process ID column', def: false }],
+      opts: [
+        {
+          id: 'sort', label: 'Sort by', type: 'select', def: 'cpu',
+          choices: [['cpu', 'CPU'], ['mem', 'Memory']],
+        },
+        { id: 'group', label: 'Group by app', def: true },
+        CPU_SCALE_OPT,
+        { id: 'pid', label: 'Process ID column (ungrouped)', def: false },
+      ],
       html:
-        '<table class="table"><thead><tr><th>process</th><th data-opt="pid">pid</th><th>cpu</th><th>mem</th></tr></thead>' +
-        '<tbody id="procRows"><tr><td colspan="4" class="sub">warming up…</td></tr></tbody></table>',
+        '<table class="table"><thead><tr id="procHead"></tr></thead>' +
+        '<tbody id="procRows"><tr><td colspan="4" class="sub">warming up…</td></tr></tbody></table>' +
+        '<div id="procTotal" class="sub proc-total"></div>',
       data: (s) => s.procs,
-      render(list) {
+      render(pl) {
+        const group = opt('processes', 'group');
+        const sort = opt('processes', 'sort');
+        const list = procList(pl, group, sort);
+        const showPid = !group && opt('processes', 'pid');
+
+        // Header: the cpu/mem headings switch the sort when clicked.
+        const head = $('procHead');
+        head.replaceChildren();
+        const th = (text, cls) => head.appendChild(el('th', cls || '', text));
+        th(group ? 'app' : 'process');
+        if (group) th('#');
+        if (showPid) th('pid');
+        for (const [key, text] of [['cpu', 'cpu'], ['mem', 'mem']]) {
+          const h = th(text + (sort === key ? ' ▾' : ''), 'sortable' + (sort === key ? ' sorted' : ''));
+          h.title = 'Sort by ' + (key === 'cpu' ? 'CPU' : 'memory');
+          h.addEventListener('click', () => {
+            setOpt('processes', 'sort', key);
+            rerender('processes');
+          });
+        }
+
         const body = $('procRows');
         body.replaceChildren();
-        if (!list || !list.length) {
+        const cols = 3 + (group ? 1 : 0) + (showPid ? 1 : 0);
+        if (!list.length) {
           const tr = el('tr');
           const td = el('td', 'sub', 'warming up…');
-          td.colSpan = 4;
+          td.colSpan = cols;
           tr.appendChild(td);
           body.appendChild(tr);
-          return;
         }
-        const showPid = opt('processes', 'pid');
+        const scale = cpuScale('processes');
         for (const p of list) {
           const tr = el('tr');
           const name = el('td', '', p.name);
-          name.title = 'pid ' + p.pid;
+          name.title = p.count ? p.count + ' processes' : 'pid ' + p.pid;
           tr.appendChild(name);
+          if (group) tr.appendChild(el('td', 'sub', String(p.count || 1)));
           if (showPid) tr.appendChild(el('td', 'sub', String(p.pid)));
-          const cpu = el('td', level(clamp(num(p.cpu), 0, 100)), fmtPct(p.cpu));
-          tr.append(cpu, el('td', '', fmtBytes(p.rss)));
+          const v = num(p.cpu) / scale;
+          tr.append(el('td', level(clamp(v, 0, 100)), fmtPct(v)), el('td', '', fmtBytes(p.rss)));
           body.appendChild(tr);
         }
+        $('procTotal').textContent = pl && pl.total ? pl.total + ' processes · ' +
+          (scale > 1 ? 'cpu as % of the whole machine' : 'cpu as % of one core') : '';
       },
     },
 
@@ -1130,6 +1211,10 @@
       if (d === undefined && !p.always) continue;
       state.last[key] = d;
       if (state.built.has(key)) p.render(d);
+    }
+    if (s.procs) {
+      renderTopApps('cpu');
+      renderTopApps('memory');
     }
     state.lastTick = Date.now();
     setState('live');

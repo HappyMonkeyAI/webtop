@@ -791,3 +791,18 @@ body.is-dragging { user-select: none; -webkit-user-select: none; cursor: grabbin
   .two { grid-template-columns: 1fr; }
   .card.wide { grid-column: auto; }
 }
+
+.top-apps { margin-top: 10px; }
+.top-apps::before {
+  content: "top apps";
+  margin-bottom: 2px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.top-apps .kvr span { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+.table th.sortable { cursor: pointer; user-select: none; }
+.table th.sortable:hover,
+.table th.sorted { color: var(--accent); }
+.proc-total { margin-top: 6px; }
