@@ -31,6 +31,11 @@ func NewSensors(url string) *SensorCollector {
 }
 
 func (s *SensorCollector) Sample() *Sensors {
+	// Linux reads hwmon directly; elsewhere the optional LHM scrape below is
+	// the only source.
+	if out, ok := nativeSensors(); ok {
+		return out
+	}
 	now := time.Now()
 	if now.Before(s.nextTry) {
 		return nil

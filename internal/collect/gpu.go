@@ -60,12 +60,14 @@ func NewGPU(ctx context.Context, provider string) (*GPUCollector, bool) {
 	if provider == "" {
 		provider = "nvidia-smi"
 	}
-	if _, err := exec.LookPath(provider); err != nil {
-		return nil, false
+	if _, err := exec.LookPath(provider); err == nil {
+		g := &GPUCollector{provider: provider, latest: make(map[int]GPU)}
+		go g.loop(ctx)
+		return g, true
 	}
-	g := &GPUCollector{provider: provider, latest: make(map[int]GPU)}
-	go g.loop(ctx)
-	return g, true
+	// No NVIDIA tool: use the platform's own driver interface when there is
+	// one (currently AMD amdgpu sysfs on Linux).
+	return newPlatformGPU(ctx)
 }
 
 // Latest returns every GPU seen, ordered by index, or nil before the first

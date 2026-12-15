@@ -981,7 +981,7 @@
       title: 'Sensors',
       opts: SENSOR_KINDS.map(([id, label, def]) => ({ id: 'k_' + id, label, def }))
         .concat([{ id: 'minmax', label: 'Min / max columns', def: false }]),
-      html: '<div id="sensorList" class="devices sub">unavailable — is LibreHardwareMonitor running?</div>',
+      html: '<div id="sensorList" class="devices sub">unavailable — no readable sensors</div>',
       data: (s) => s.sensors,
       render(s) {
         const box = $('sensorList');
@@ -1019,7 +1019,7 @@
         if (!shown) {
           box.textContent = devices.length
             ? 'no sensors of the selected kinds — pick more in ⚙'
-            : 'unavailable — is LibreHardwareMonitor running?';
+            : 'unavailable — no readable sensors';
         }
       },
     },

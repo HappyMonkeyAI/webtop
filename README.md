@@ -2,7 +2,7 @@
 
 A self-hosted web panel that streams live system telemetry from one machine (the host) to any browser on your LAN (the notebook). Built as a single Go binary with an embedded UI: no runtime, no database, no frontend build step.
 
-**Status:** MVP implemented (slices 0–5 complete, packaging done). Verified on Windows 11 / RTX 5090 laptop through the HTTP API and SSE, with the dashboard rendered and populated in headless Chrome; a 10-minute notebook soak is still pending. An optional Windows tray launcher (`webtop-tray.exe`) was added afterwards.
+**Status:** MVP implemented (slices 0–5 complete, packaging done). Verified on Windows 11 / RTX 5090 laptop through the HTTP API and SSE, with the dashboard rendered and populated in headless Chrome; a 10-minute notebook soak is still pending. Optional tray launchers were added afterwards: `webtop-tray.exe` on Windows (in-process) and `webtop-tray` on Linux (a StatusNotifierItem that controls `webtop.service`). Core panels, hwmon sensors, amdgpu telemetry and per-volume disk I/O are also verified on Deepin 25 (Linux 6.18, Ryzen 7 3800XT, RX 5700 XT).
 
 ## Why this shape
 
@@ -28,6 +28,26 @@ Open `http://127.0.0.1:8787/?token=<token>` on the host, or `http://<host-lan-ip
 
 The server refuses a non-loopback bind with no token, and refuses the example token `change-me` off-loopback.
 
+### Linux
+
+The headless server builds without cgo and needs only Go 1.27+:
+
+```bash
+cp webtop.example.json webtop.json   # set a random token and your listen address
+CGO_ENABLED=0 go build -trimpath -o webtop ./cmd/webtop
+./webtop -config webtop.json
+```
+
+Linux reads its own sources instead of the Windows helpers: `/sys/class/hwmon` for temperatures and fans, `amdgpu` sysfs when `nvidia-smi` is absent, `/proc/diskstats` for per-volume I/O, and `/sys/class/power_supply` for a battery. Run it under `systemd --user` (or an XDG autostart entry) for logon start.
+
+The optional Linux tray needs cgo plus the GTK3 and Ayatana AppIndicator development headers. To keep those off the host, build both binaries in a Fedora toolbox:
+
+```bash
+./scripts/build-linux-toolbox.sh
+```
+
+The script creates or reuses the `webtop-build` toolbox (`WEBTOP_TOOLBOX` / `WEBTOP_TOOLBOX_IMAGE` override the name and image), installs `golang`, `gtk3-devel` and `libayatana-appindicator-gtk3-devel` inside the container only, and installs `webtop` and `webtop-tray` into `~/.local/bin`. It also cross-builds Windows and Darwin as sanity checks. The resulting binaries run on the host and use the host's session bus, display and `/proc`; nothing is installed with root on the host.
+
 ### LAN access and autostart
 
 ```powershell
@@ -40,7 +60,7 @@ powershell -ExecutionPolicy Bypass -File scripts/install-task.ps1
 
 Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access beyond the LAN, prefer Tailscale/WireGuard over an exposed port; alternatively put nginx + Let's Encrypt in front.
 
-### Optional: tray launcher (Windows)
+### Optional: tray launcher (Windows and Linux)
 
 `scripts/build.ps1` also builds `webtop-tray.exe`, a notification-area launcher for a desktop host that runs the same panel in-process. The headless `webtop.exe` is still the primary entry point — the tray is a convenience, not a requirement ([ADR 0005](docs/adr/0005-tray-launcher.md)).
 
@@ -54,15 +74,37 @@ Find the host address with `Get-NetIPAddress -AddressFamily IPv4`. For access be
 - It is built with `-H=windowsgui`, so there is no console: startup failures appear as a balloon and in `%LOCALAPPDATA%\webtop\webtop-tray.log`. `-log ""` disables the file; telemetry is never written to disk.
 - Do not run it alongside `webtop.exe` on the same port — the second process reports `address already in use` in the tray menu instead of serving.
 
+On Linux, `scripts/build-linux-toolbox.sh` builds `webtop-tray` with cgo. It is a
+controller, not a server: it never binds the dashboard port, it watches the
+`systemd --user` unit (default `webtop`) and probes the unit's `/healthz` route.
+
+```bash
+webtop-tray -config ~/.config/webtop/webtop.json -log ~/.cache/webtop-tray.log
+```
+
+- The menu shows the unit state and dashboard URL, then **Open dashboard**,
+  **Copy dashboard URL**, **Copy LAN URL**, **Start/Stop service**,
+  **Restart service** and **Quit**. URLs include the token from the config.
+- `-service` changes the unit name; `-log ""` logs to stderr; **Quit** closes the
+  tray icon only, leaving the service running.
+- It needs a session bus and a StatusNotifier host, plus the GTK3 and
+  libayatana-appindicator3 runtime libraries. See
+  [ADR 0007](docs/adr/0007-linux-tray-and-toolbox-build.md).
+- **Deepin 25 caveat:** the item registers on `org.kde.StatusNotifierWatcher`
+  with a working D-Bus menu, but `dde-shell` 25 does not draw it in the dock
+  (`TrayManager1.TrayIcons` stays empty). Use the systemd unit plus a browser
+  bookmark or desktop launcher there. StatusNotifier hosts such as KDE render it
+  normally.
+
 ## Panels
 
 | Group | Panels | Default |
 | --- | --- | --- |
 | Core | CPU total, per-core and user/system split, system-wide processes, threads and handles (Windows); memory, swap, Windows commit charge and peak, system cache, paged and non-paged pool; disk throughput, operations per second and latency, per-volume usage, file system and activity; per-adapter rates, totals, session totals and peaks, packets, errors, addresses; min/avg/peak over each graph | on |
 | System | OS, kernel, architecture, CPU model, cores/threads, cache, installed RAM, boot time, process count | on |
-| GPU | NVIDIA utilisation, VRAM (with a graph line), temperature, power and limit, fan, current/max clocks, clock limits (throttle reasons), memory-controller and encoder/decoder load, P-state, PCIe link, driver; a picker when there are several GPUs (one long-lived `nvidia-smi`, stepping down to fewer fields on old drivers). Without NVIDIA, an AMD/Intel GPU from LHM | on |
-| Optional | Processes (5 s): sort by CPU or memory, group by app, CPU as % of the machine or of one core; also feeds the "top apps" rows in the CPU and Memory cards. Battery (with time remaining), clock/uptime | off |
-| Sensors | Every LibreHardwareMonitor reading (temperatures, fans, power, loads, clocks, voltages, data), grouped by device, with min/max (5 s). Also feeds the CPU (temperature, package power, clocks, voltage), GPU (hot spot, memory junction), Disks (drive temperature, wear, data written) and Battery (rate, wear) cards | off |
+| GPU | NVIDIA utilisation, VRAM (with a graph line), temperature, power and limit, fan, current/max clocks, clock limits (throttle reasons), memory-controller and encoder/decoder load, P-state, PCIe link, driver; a picker when there are several GPUs (one long-lived `nvidia-smi`, stepping down to fewer fields on old drivers). On Linux without NVIDIA, an AMD GPU from `amdgpu` sysfs (busy, VRAM, temperature, power, fan, DPM clocks). Without either, an AMD/Intel GPU from LHM on Windows | on |
+| Optional | Processes (5 s): sort by CPU or memory, group by app, CPU as % of the machine or of one core; also feeds the "top apps" rows in the CPU and Memory cards. Battery (with time remaining; Windows and Linux), clock/uptime | off |
+| Sensors | Every LibreHardwareMonitor reading (temperatures, fans, power, loads, clocks, voltages, data), grouped by device, with min/max (5 s). On Linux, the same shape from `/sys/class/hwmon`, including CPU package power where exposed. Also feeds the CPU (temperature, package power, clocks, voltage), GPU (hot spot, memory junction), Disks (drive temperature, wear, data written) and Battery (rate, wear) cards | off |
 | Power | Browser-only card that appears with Sensors: CPU package + NVIDIA GPU watts with history, plus a breakdown and battery rate | with sensors |
 
 Cards show a sensible subset by default; the rest is switched on per card from its ⚙ menu.
@@ -83,7 +125,7 @@ Disabled groups start no goroutine, no subprocess and no HTTP scrape. Sampling s
 
 ## Configuration
 
-`webtop.json`; every field is optional and merges with the defaults. `listen`, `token`, `interval_ms` (250–10000), `history` (30–3600), `panels.*`, `processes.top`, `gpu.provider`, `sensors.url`. Environment overrides: `WEBTOP_LISTEN`, `WEBTOP_TOKEN`. Unknown keys are logged and ignored.
+`webtop.json`; every field is optional and merges with the defaults. `listen`, `token`, `interval_ms` (250–10000), `history` (30–3600), `panels.*`, `processes.top`, `gpu.provider`, `sensors.url`. Environment overrides: `WEBTOP_LISTEN`, `WEBTOP_TOKEN`. Unknown keys are logged and ignored. `sensors.url` is used on Windows only; Linux ignores it and reads hwmon.
 
 See [webtop.example.json](webtop.example.json).
 
@@ -94,6 +136,8 @@ See [webtop.example.json](webtop.example.json).
 3. Set `"panels": { "sensors": true }` and keep `sensors.url` at `http://127.0.0.1:8085/data.json`.
 
 If LHM is stopped, the Sensors card shows "unavailable" and the scrape backs off; every other panel keeps updating. Sensor data rides only on the tick that refreshed it (every 5 s), so a large sensor tree does not inflate every SSE tick; at most 400 readings are forwarded.
+
+On Linux this section does not apply: with `"panels": { "sensors": true }` the server reads `/sys/class/hwmon` directly each 5 s. Coverage depends on the loaded kernel drivers (`k10temp`/`coretemp`, `amdgpu`/`nouveau`, `nvme`, motherboard chips); no user daemon or LHM is needed.
 
 ## Measured footprint
 

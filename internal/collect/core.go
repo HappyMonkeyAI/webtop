@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -91,10 +92,7 @@ func NewCore() *CoreCollector {
 		c.lastTime = &t[0]
 	}
 	if io, err := diskIO(); err == nil {
-		for _, v := range io {
-			c.lastDiskRead += v.ReadBytes
-			c.lastDiskWrite += v.WriteBytes
-		}
+		c.lastDiskRead, c.lastDiskWrite = physicalDiskBytes(io)
 		c.lastDiskDev = io
 		c.lastDiskAt = time.Now()
 	}
@@ -250,6 +248,7 @@ func (c *CoreCollector) fillDisk(s *Sample, now time.Time) {
 		}
 	}
 	vols := make([]Volume, 0, len(c.partitions))
+	devices := make(map[string]string, len(c.partitions))
 	for _, p := range c.partitions {
 		u, err := disk.Usage(p.Mountpoint)
 		if err != nil || u.Total == 0 {
@@ -266,6 +265,7 @@ func (c *CoreCollector) fillDisk(s *Sample, now time.Time) {
 		if fstype == "" {
 			fstype = p.Fstype
 		}
+		devices[mount] = p.Device
 		vols = append(vols, Volume{
 			Mount:   mount,
 			Total:   u.Total,
@@ -281,10 +281,7 @@ func (c *CoreCollector) fillDisk(s *Sample, now time.Time) {
 	var read, write uint64
 	io, err := diskIO()
 	if err == nil {
-		for _, v := range io {
-			read += v.ReadBytes
-			write += v.WriteBytes
-		}
+		read, write = physicalDiskBytes(io)
 	}
 	secs := 0.0
 	if !c.lastDiskAt.IsZero() {
@@ -302,8 +299,8 @@ func (c *CoreCollector) fillDisk(s *Sample, now time.Time) {
 		out.ReadIOPS, out.WriteIOPS, out.ReadLatMS, out.WriteLatMS = sum.rates(secs)
 		for i := range out.Volumes {
 			v := &out.Volumes[i]
-			cur, ok := ioFor(io, v.Mount)
-			prev, okPrev := ioFor(c.lastDiskDev, v.Mount)
+			cur, ok := ioFor(io, devices[v.Mount], v.Mount)
+			prev, okPrev := ioFor(c.lastDiskDev, devices[v.Mount], v.Mount)
 			if !ok || !okPrev {
 				continue
 			}
@@ -368,17 +365,48 @@ func diskIO() (map[string]disk.IOCountersStat, error) {
 }
 
 // ioFor finds the counters for a volume. Windows keys them by drive letter
-// ("C:"), which matches the trimmed mount; Linux keys by device name, which
-// usually will not match a mount point, so those volumes show no I/O.
-func ioFor(io map[string]disk.IOCountersStat, mount string) (disk.IOCountersStat, bool) {
+// ("C:"), which matches the trimmed mount. Linux keys them by block device
+// name ("nvme0n1p4"), which the partition table gives as /dev/nvme0n1p4; a
+// mapper or LVM path is resolved to its device first.
+func ioFor(io map[string]disk.IOCountersStat, device, mount string) (disk.IOCountersStat, bool) {
 	if io == nil {
 		return disk.IOCountersStat{}, false
 	}
 	if v, ok := io[mount]; ok {
 		return v, true
 	}
-	v, ok := io[strings.ToUpper(mount)]
-	return v, ok
+	if v, ok := io[strings.ToUpper(mount)]; ok {
+		return v, true
+	}
+	if device == "" {
+		return disk.IOCountersStat{}, false
+	}
+	name := device
+	if strings.HasPrefix(name, "/dev/") {
+		if resolved, err := filepath.EvalSymlinks(name); err == nil {
+			name = resolved
+		}
+		if v, ok := io[filepath.Base(name)]; ok {
+			return v, true
+		}
+	}
+	if v, ok := io[name]; ok {
+		return v, true
+	}
+	return disk.IOCountersStat{}, false
+}
+
+// physicalDiskBytes sums counters for whole disks only, so a Linux partition
+// is not counted once on its own and again on the disk that contains it.
+func physicalDiskBytes(io map[string]disk.IOCountersStat) (read, write uint64) {
+	for name, v := range io {
+		if !countIODevice(name) {
+			continue
+		}
+		read += v.ReadBytes
+		write += v.WriteBytes
+	}
+	return read, write
 }
 
 func (c *CoreCollector) fillNet(s *Sample, now time.Time) {
@@ -437,7 +465,8 @@ func (c *CoreCollector) fillNet(s *Sample, now time.Time) {
 
 func skipInterface(name string) bool {
 	l := strings.ToLower(name)
-	return strings.Contains(l, "loopback") ||
+	return l == "lo" ||
+		strings.Contains(l, "loopback") ||
 		strings.Contains(l, "isatap") ||
 		strings.Contains(l, "teredo") ||
 		strings.Contains(l, "pseudo-interface")

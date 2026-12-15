@@ -159,6 +159,9 @@ type GPU struct {
 	MaxCoreMHz  float64 `json:"max_core_mhz,omitempty"`
 	MaxMemMHz   float64 `json:"max_mem_mhz,omitempty"`
 	Index       int     `json:"index"`
+	// Via names the source when it is not nvidia-smi ("amdgpu"), so the
+	// viewer knows why the NVIDIA-only fields are absent.
+	Via string `json:"via,omitempty"`
 	// Throttle names the active clock limits (power cap, thermal, ...).
 	// null means the driver does not report them; [] means none active.
 	Throttle []string `json:"throttle"`

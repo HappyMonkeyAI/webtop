@@ -146,6 +146,7 @@ func (h *Hub) run(ctx context.Context) {
 		sensors = collect.NewSensors(h.opts.SensorsURL)
 	}
 
+	var lastProcs *collect.ProcList
 	var lastProcsAt time.Time
 	var lastBattery *collect.Battery
 	var lastBatteryAt time.Time
@@ -168,12 +169,13 @@ func (h *Hub) run(ctx context.Context) {
 					}
 				}
 			}
-			// Like sensors, process lists ride only on the tick that
-			// rescanned them; viewers keep the last set they received.
+			// Processes are rescanned every 5 s; keep the last set on the
+			// intervening ticks so snapshots and new viewers always have it.
 			if procs != nil && (lastProcsAt.IsZero() || now.Sub(lastProcsAt) >= 5*time.Second) {
-				s.Procs = procs.Sample()
+				lastProcs = procs.Sample()
 				lastProcsAt = now
 			}
+			s.Procs = lastProcs
 			if h.opts.Panels.Battery && (lastBatteryAt.IsZero() || now.Sub(lastBatteryAt) >= 10*time.Second) {
 				lastBattery = collect.ReadBattery()
 				lastBatteryAt = now
