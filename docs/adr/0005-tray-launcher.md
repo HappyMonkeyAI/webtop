@@ -1,7 +1,7 @@
 # 0005 — Optional Windows tray launcher
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; extended for Linux by ADR 0007
 
 ## Context
 

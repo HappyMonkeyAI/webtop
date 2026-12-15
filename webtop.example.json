@@ -12,7 +12,8 @@
     "processes": false,
     "sensors": false,
     "battery": false,
-    "clock": true
+    "clock": true,
+    "system": true
   },
   "processes": {
     "top": 8

@@ -146,11 +146,10 @@ func (h *Hub) run(ctx context.Context) {
 		sensors = collect.NewSensors(h.opts.SensorsURL)
 	}
 
-	var lastProcs []collect.Proc
+	var lastProcs *collect.ProcList
 	var lastProcsAt time.Time
 	var lastBattery *collect.Battery
 	var lastBatteryAt time.Time
-	var lastSensors *collect.Sensors
 	var lastSensorsAt time.Time
 
 	ticker := time.NewTicker(h.opts.Interval)
@@ -163,8 +162,15 @@ func (h *Hub) run(ctx context.Context) {
 			s := collect.Sample{T: now.Unix()}
 			core.Fill(&s, h.opts.Panels)
 			if gpu != nil {
-				s.GPU = gpu.Latest()
+				if list := gpu.Latest(); len(list) > 0 {
+					s.GPU = &list[0]
+					if len(list) > 1 {
+						s.GPUs = list
+					}
+				}
 			}
+			// Processes are rescanned every 5 s; keep the last set on the
+			// intervening ticks so snapshots and new viewers always have it.
 			if procs != nil && (lastProcsAt.IsZero() || now.Sub(lastProcsAt) >= 5*time.Second) {
 				lastProcs = procs.Sample()
 				lastProcsAt = now
@@ -175,11 +181,16 @@ func (h *Hub) run(ctx context.Context) {
 				lastBatteryAt = now
 			}
 			s.Battery = lastBattery
+			// The full LHM tree can be tens of KB, so it rides only on the
+			// tick that refreshed it; viewers keep the last one they saw. A
+			// failed read sends an empty set so stale values are cleared.
 			if sensors != nil && (lastSensorsAt.IsZero() || now.Sub(lastSensorsAt) >= 5*time.Second) {
-				lastSensors = sensors.Sample()
 				lastSensorsAt = now
+				s.Sensors = sensors.Sample()
+				if s.Sensors == nil {
+					s.Sensors = &collect.Sensors{}
+				}
 			}
-			s.Sensors = lastSensors
 			h.publish(s)
 		}
 	}
